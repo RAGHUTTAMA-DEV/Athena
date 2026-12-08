@@ -233,8 +233,9 @@ export async function createAthenaServer(options: ServerOptions): Promise<Athena
   registerSystemRoutes(app, { storage: options.storage });
 
   let triggerAdapter: WorkflowTriggerAdapter | undefined;
-  if (options.storage.sqliteDb) {
-    const db = options.storage.sqliteDb;
+  const workflowDb: any = options.storage.sqliteDb || (options.storage.postgresDb ? createPostgresWorkflowDbAdapter(options.storage.postgresDb) : null);
+  if (workflowDb) {
+    const db = workflowDb;
     const vault = new CredentialVault(db);
     const wfRegistry = new WorkflowRegistry(db);
     const wfExecutor = new WorkflowExecutor({
@@ -331,4 +332,29 @@ export async function createAthenaServer(options: ServerOptions): Promise<Athena
   };
 
   return app;
+}
+
+function createPostgresWorkflowDbAdapter(pgDb: any) {
+  const pool = pgDb.getPool();
+  const convertPlaceholders = (sql: string) => {
+    let idx = 0;
+    return sql.replace(/\?/g, () => `$${++idx}`);
+  };
+  return {
+    run: async (sql: string, ...params: any[]) => {
+      const res = await pool.query(convertPlaceholders(sql), params);
+      return { changes: res.rowCount ?? 0 };
+    },
+    get: async (sql: string, ...params: any[]) => {
+      const res = await pool.query(convertPlaceholders(sql), params);
+      return res.rows[0] ?? undefined;
+    },
+    all: async (sql: string, ...params: any[]) => {
+      const res = await pool.query(convertPlaceholders(sql), params);
+      return res.rows;
+    },
+    exec: async (sql: string) => {
+      await pool.query(sql);
+    }
+  };
 }

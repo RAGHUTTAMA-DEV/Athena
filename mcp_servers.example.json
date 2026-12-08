@@ -1,0 +1,27 @@
+{
+  "mcpServers": {
+    "filesystem": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem@2025.3.28",
+        "${workspaceRoot}"
+      ],
+      "trust": "untrusted",
+      "allowedTools": ["read_file", "read_multiple_files", "list_directory", "search_files", "get_file_info"],
+      "deniedTools": ["write_file", "edit_file", "create_directory", "move_file"]
+    },
+    "github": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-github@2025.4.8"
+      ],
+      "env": {
+        "GITHUB_PERSONAL_ACCESS_TOKEN": "${env:GITHUB_PERSONAL_ACCESS_TOKEN}"
+      },
+      "trust": "untrusted",
+      "deniedTools": ["delete_file", "merge_pull_request"]
+    }
+  }
+}

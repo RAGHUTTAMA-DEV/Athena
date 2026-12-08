@@ -209,6 +209,7 @@ export class Scheduler {
     this.eventBus.publish('timer:tick', { timestamp: currentTime }).catch(() => {});
 
     const jobs = await this.memory.getScheduledJobs();
+    const dispatched: Promise<any>[] = [];
 
     for (const job of jobs) {
       if (job.active && currentTime >= job.nextRun) {
@@ -253,7 +254,9 @@ export class Scheduler {
         // 2. Dispatch job into BackgroundWorkerPool with designated priority
         const priority: JobPriority = job.priority || 'normal';
 
-        this.workerPool.submit({
+        dispatched.push(
+          Promise.resolve(
+            this.workerPool.submit({
           id: `job_${job.id}_${currentTime}`,
           name: `Job: ${job.id}`,
           priority,
@@ -297,8 +300,14 @@ export class Scheduler {
           }
         }).catch(err => {
           console.warn(`[Scheduler] Worker pool dispatch error for job "${job.id}":`, err.message);
-        });
+        })
+          )
+        );
       }
+    }
+
+    if (dispatched.length > 0) {
+      await Promise.allSettled(dispatched);
     }
   }
 

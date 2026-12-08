@@ -92,7 +92,7 @@ async function bootstrap() {
     maxTurns: parseInt(process.env.MAX_TURNS || '20', 10),
     systemPrompt: DEFAULT_AGENT_PROMPT,
     soulPath: './SOUL.md',
-    dbPath: process.env.DATABASE_PATH || './state.db'
+    storage
   });
   await agent.init();
   console.log('✔ Agent Core initialized with SOUL.md & memory.');

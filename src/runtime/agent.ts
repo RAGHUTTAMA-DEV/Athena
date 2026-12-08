@@ -3,6 +3,7 @@
 
 import { AgentConfig, Message, Part, RunOptions } from './types.js';
 import { policyForRole, isToolAllowedByPolicy } from '../security/principal.js';
+import { TaintTracker } from '../security/taintTracker.js';
 import { LLMProvider, createLLMProvider, LLMResponse } from '../providers/llmProvider.js';
 import { toolsRegistry } from '../tools/index.js';
 import { Tool } from '../tools/toolTypes.js';
@@ -522,6 +523,19 @@ export class Agent {
       if (this.config.memory && typeof this.config.memory.getAgentStore === 'function') {
         this.memory = this.config.memory;
         await this.initIdentity();
+      } else if (this.config.storage) {
+        try {
+          this.memory = new EpisodicMemory(this.config.dbPath || ':storage:');
+          await this.memory.initFromStorage(this.config.storage);
+          await this.initIdentity();
+          await this.initPersistentAutonomy();
+          const psm = this.memory.getProgressiveSkillManager(path.resolve(skillsPath));
+          await psm.init();
+          const routineEngine = this.memory.getRoutineEngine();
+          await routineEngine.start();
+        } catch (err: any) {
+          console.warn(`[Agent Warning] Failed to initialize storage-backed memory: ${err.message}`);
+        }
       } else if (this.config.dbPath) {
         try {
           const resolvedPath = path.resolve(this.config.dbPath);
@@ -795,6 +809,10 @@ export class Agent {
 
       const effectiveToolPolicy = options.toolPolicy ?? (options.principal ? policyForRole(options.principal.role) : undefined);
       const isNonOwner = Boolean(options.principal && options.principal.role !== 'owner');
+      const securityContext = options.securityContext ?? TaintTracker.createContext();
+      if (options.principal?.role === 'stranger') {
+        TaintTracker.markTainted(securityContext, 'stranger', options.principal.id);
+      }
 
       // 1b. Cross-session / prior-day archive (session history alone is last-N of this session)
       // Non-owner principals cannot access owner cross-session episodic archives
@@ -1369,7 +1387,8 @@ export class Agent {
                   agent: this,
                   activateTools,
                   principal: options.principal,
-                  toolPolicy: effectiveToolPolicy
+                  toolPolicy: effectiveToolPolicy,
+                  securityContext
                 };
 
                 const toolStartTime = Date.now();

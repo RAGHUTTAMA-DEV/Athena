@@ -23,6 +23,7 @@ test_phase3.db
 
 # Secrets & Configs
 .env
+mcp_servers.json
 .env.local
 .env.development.local
 .env.test.local

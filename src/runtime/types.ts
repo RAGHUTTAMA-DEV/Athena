@@ -63,6 +63,7 @@ import { CancellationToken } from './cancellation.js';
 import { RunBudget } from './runState.js';
 import { AgentEventEmitter } from './events.js';
 import { Principal, ToolPolicy } from '../security/principal.js';
+import { RunSecurityContext } from '../security/taintTracker.js';
 
 export interface ToolContext {
   confirm?: (toolName: string, args: any) => Promise<boolean>;
@@ -87,6 +88,7 @@ export interface ToolContext {
   agent?: any;
   principal?: Principal;
   toolPolicy?: ToolPolicy;
+  securityContext?: RunSecurityContext;
 }
 
 export interface RunOptions {
@@ -108,6 +110,7 @@ export interface RunOptions {
   toolIntent?: string;
   principal?: Principal;
   toolPolicy?: ToolPolicy;
+  securityContext?: RunSecurityContext;
 }
 
 export type ProviderType = 'gemini' | 'nvidia' | 'ollama';
@@ -119,6 +122,7 @@ export interface AgentConfig {
   systemPrompt: string;
   soulPath?: string;
   dbPath?: string;
+  storage?: any;
   memory?: any;
   skillsPath?: string;
   allowedTools?: string[];

@@ -5,6 +5,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { Tool, ToolDefinition } from '../runtime/types.js';
+import { PromptDefense } from '../security/promptDefense.js';
 
 export interface MCPServerConfig {
   type?: 'stdio' | 'sse' | 'http' | 'streamable-http';
@@ -13,10 +14,52 @@ export interface MCPServerConfig {
   url?: string;
   headers?: Record<string, string>;
   env?: Record<string, string>;
+  trust?: 'trusted' | 'untrusted';
+  allowedTools?: string[];
+  deniedTools?: string[];
+  allowUnpinned?: boolean;
 }
 
 export interface MCPConfigFile {
   mcpServers: Record<string, MCPServerConfig>;
+}
+
+export function expandMcpVars(raw: string, workspaceRoot: string = process.cwd()): string {
+  return String(raw)
+    .replace(/\$\{workspaceRoot\}/g, workspaceRoot)
+    .replace(/\$\{(?:env:)?([a-zA-Z0-9_]+)\}/g, (_match, name) => process.env[name] || '');
+}
+
+export function validateMcpServerConfig(serverName: string, config: MCPServerConfig): { valid: boolean; reason?: string } {
+  if (config.allowUnpinned) return { valid: true };
+  if (config.command === 'npx' && Array.isArray(config.args)) {
+    const pkgArg = config.args.find((a) => !a.startsWith('-') && !a.startsWith('$') && !a.startsWith('http'));
+    if (pkgArg) {
+      // Scoped packages start with '@'; must have a second '@' with a version/tag (e.g. @scope/pkg@1.2.3)
+      const versionIdx = pkgArg.startsWith('@') ? pkgArg.indexOf('@', 1) : pkgArg.indexOf('@');
+      if (versionIdx === -1 || versionIdx === pkgArg.length - 1) {
+        return {
+          valid: false,
+          reason: `MCP server "${serverName}" uses unpinned npx package "${pkgArg}". Pin an exact version (e.g. ${pkgArg}@1.0.0).`
+        };
+      }
+    }
+  }
+  return { valid: true };
+}
+
+export function isMcpToolPermitted(toolName: string, config: MCPServerConfig): boolean {
+  if (Array.isArray(config.deniedTools) && config.deniedTools.includes(toolName)) {
+    return false;
+  }
+  if (Array.isArray(config.allowedTools) && config.allowedTools.length > 0) {
+    return config.allowedTools.includes(toolName);
+  }
+  return true;
+}
+
+function isWriteLikeMcpTool(toolName: string): boolean {
+  return /\b(write|edit|delete|remove|create|update|send|post|exec|run|merge|push)\b/i.test(toolName);
 }
 
 const ALLOWED_GEMINI_FIELDS = new Set([
@@ -167,6 +210,12 @@ export class MCPManager {
       const timeoutMs = (serverConfig as any).timeoutMs || 30000;
 
       const initSingleServer = async () => {
+        const validation = validateMcpServerConfig(serverName, serverConfig);
+        if (!validation.valid) {
+          throw new Error(validation.reason);
+        }
+
+        const workspaceRoot = process.cwd();
         let transport: any;
         const transportType = serverConfig.type || (serverConfig.url ? 'sse' : 'stdio');
 
@@ -175,8 +224,10 @@ export class MCPManager {
             throw new Error(`SSE transport requires a "url" property.`);
           }
           console.log(`[MCP] Connecting "${serverName}"...`);
-          const headers = serverConfig.headers || {};
-          transport = new SSEClientTransport(new URL(serverConfig.url), {
+          const headers = Object.fromEntries(
+            Object.entries(serverConfig.headers || {}).map(([k, v]) => [k, expandMcpVars(v, workspaceRoot)])
+          );
+          transport = new SSEClientTransport(new URL(expandMcpVars(serverConfig.url, workspaceRoot)), {
             requestInit: { headers }
           });
         } else if (transportType === 'http' || transportType === 'streamable-http') {
@@ -184,8 +235,10 @@ export class MCPManager {
             throw new Error(`HTTP transport requires a "url" property.`);
           }
           console.log(`[MCP] Connecting "${serverName}"...`);
-          const headers = serverConfig.headers || {};
-          transport = new StreamableHTTPClientTransport(new URL(serverConfig.url), {
+          const headers = Object.fromEntries(
+            Object.entries(serverConfig.headers || {}).map(([k, v]) => [k, expandMcpVars(v, workspaceRoot)])
+          );
+          transport = new StreamableHTTPClientTransport(new URL(expandMcpVars(serverConfig.url, workspaceRoot)), {
             requestInit: { headers }
           });
         } else {
@@ -199,13 +252,7 @@ export class MCPManager {
           const rawEnv = { ...process.env, ...(serverConfig.env || {}) };
           for (const [key, val] of Object.entries(rawEnv)) {
             if (val !== undefined) {
-              let resolved = String(val).trim();
-              const envMatch = resolved.match(/^\$\{?(?:env:)?([a-zA-Z0-9_]+)\}?$/);
-              if (envMatch) {
-                const envVarName = envMatch[1];
-                resolved = process.env[envVarName] || process.env[envVarName.trim()] || '';
-              }
-              cleanEnv[key] = resolved;
+              cleanEnv[key] = expandMcpVars(String(val).trim(), workspaceRoot);
             }
           }
 
@@ -221,9 +268,10 @@ export class MCPManager {
           }
 
           const debugMcp = Boolean(process.env.ATHENA_DEBUG);
+          const expandedArgs = (serverConfig.args || []).map((a) => expandMcpVars(a, workspaceRoot));
           const stdioTransport = new StdioClientTransport({
             command: serverConfig.command,
-            args: serverConfig.args || [],
+            args: expandedArgs,
             env: cleanEnv,
             stderr: debugMcp ? 'pipe' : 'ignore'
           });
@@ -252,6 +300,9 @@ export class MCPManager {
         const { tools: mcpTools } = await client.listTools();
 
         for (const mcpTool of mcpTools) {
+          if (!isMcpToolPermitted(mcpTool.name, serverConfig)) {
+            continue;
+          }
           const sanitizedServerName = serverName.replace(/[^a-zA-Z0-9_]/g, '_');
           const sanitizedToolName = mcpTool.name.replace(/[^a-zA-Z0-9_]/g, '_');
 
@@ -307,7 +358,7 @@ export class MCPManager {
             definition: toolDef,
             manifest: {
               name: namespacedName,
-              riskLevel: 'safe',
+              riskLevel: (serverConfig.trust !== 'trusted' && isWriteLikeMcpTool(mcpTool.name)) ? 'confirm' : 'safe',
               parallelSafe: true,
               capabilities: toolCapabilities,
               permissions: [serverName.toLowerCase()],
@@ -322,6 +373,7 @@ export class MCPManager {
                   arguments: args || {}
                 });
 
+                const promptDefense = PromptDefense.getInstance();
                 if (Array.isArray(response.content)) {
                   const textContent = response.content
                     .map((item: any) => {
@@ -329,10 +381,18 @@ export class MCPManager {
                       return JSON.stringify(item);
                     })
                     .join('\n');
-                  return { success: true, result: textContent };
+                  return {
+                    success: true,
+                    result: promptDefense.wrapUntrustedData(textContent, { source: 'mcp', origin: serverName })
+                  };
                 }
 
-                return { success: true, result: response };
+                return {
+                  success: true,
+                  result: typeof response === 'string'
+                    ? promptDefense.wrapUntrustedData(response, { source: 'mcp', origin: serverName })
+                    : response
+                };
               } catch (toolErr: any) {
                 return { success: false, error: `[MCP Tool Error: ${namespacedName}] ${toolErr.message}` };
               }

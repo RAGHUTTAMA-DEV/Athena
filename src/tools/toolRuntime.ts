@@ -4,6 +4,7 @@ import { Tool, ToolDefinition, ToolContext } from '../runtime/types.js';
 import { CancellationToken } from '../runtime/cancellation.js';
 import { PolicyEngine } from '../security/policyEngine.js';
 import { PromptDefense } from '../security/promptDefense.js';
+import { TaintTracker } from '../security/taintTracker.js';
 import { CredentialManager } from '../security/credentialManager.js';
 import { TelemetryManager } from '../observability/telemetry.js';
 import { ExecutionBackend, LocalExecutionBackend } from './executionBackend.js';
@@ -687,6 +688,52 @@ export class ToolExecutor {
       }
     }
 
+    // 0.5 Taint Tracking Gate (S5): structural untrusted-content protection
+    const taintResult = TaintTracker.evaluateToolCall(
+      context?.securityContext,
+      manifest.name,
+      args,
+      manifest.riskLevel
+    );
+    if (taintResult.action === 'deny') {
+      return {
+        success: false,
+        error: {
+          code: 'POLICY_VIOLATION',
+          message: taintResult.reason || `Tool "${manifest.name}" denied by taint policy.`
+        },
+        retryable: false,
+        metadata: {
+          durationMs: Date.now() - startTime,
+          ruleId: taintResult.ruleId
+        }
+      };
+    }
+    if (taintResult.action === 'require_confirmation') {
+      let approved = false;
+      if (context?.confirm) {
+        try {
+          approved = await context.confirm(manifest.name, args);
+        } catch {
+          approved = false;
+        }
+      }
+      if (!approved) {
+        return {
+          success: false,
+          error: {
+            code: 'POLICY_CONFIRMATION_DENIED',
+            message: taintResult.reason || `Tool "${manifest.name}" requires approval in tainted context.`
+          },
+          retryable: false,
+          metadata: {
+            durationMs: Date.now() - startTime,
+            ruleId: taintResult.ruleId
+          }
+        };
+      }
+    }
+
     // 1. Circuit breaker guard
     if (!breaker.canExecute()) {
       return {
@@ -757,6 +804,14 @@ export class ToolExecutor {
 
       // Successful execution: record success on circuit breaker
       breaker.recordSuccess();
+
+      // Mark run tainted if this tool ingests untrusted content (web, file, mcp, subagent)
+      if (context?.securityContext) {
+        const taintSrc = TaintTracker.sourceForTool(manifest.name, tool.definition.mcpServer);
+        if (taintSrc) {
+          TaintTracker.markTainted(context.securityContext, taintSrc, args?.url || args?.path || manifest.name);
+        }
+      }
 
       // Wrap untrusted web/external contents with dual-boundary defense
       let processedResult = rawResult;

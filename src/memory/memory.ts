@@ -34,8 +34,9 @@ export interface SemanticFact {
 
 export class EpisodicMemory {
   private db: Database | null = null;
+  private postgresPool: any = null;
   private dbPath: string;
-  private stores: SqliteStores | null = null;
+  private stores: any = null;
   private pipeline: MemoryWritePipeline | null = null;
   private sessionSearchEngine: SessionSearchEngine | null = null;
   private ai: GoogleGenAI | null = null;
@@ -89,6 +90,21 @@ export class EpisodicMemory {
       this.embeddingProvider = new ConfiguredEmbeddingProvider(this.apiKey);
     }
     return this.embeddingProvider.embed(text);
+  }
+
+  async initFromStorage(storage: any): Promise<void> {
+    if (storage?.sqliteDb) {
+      this.db = storage.sqliteDb;
+      this.stores = storage.stores;
+    } else if (storage?.postgresDb) {
+      this.db = null;
+      this.postgresPool = storage.postgresDb.getPool?.() || null;
+      this.stores = storage.stores;
+    } else {
+      throw new Error('Invalid storage passed to initFromStorage');
+    }
+    this.pipeline = new MemoryWritePipeline(this.stores.memory);
+    this.sessionSearchEngine = new SessionSearchEngine(this.stores.sessionSearch);
   }
 
   async init(): Promise<void> {
@@ -464,17 +480,24 @@ export class EpisodicMemory {
   }
 
   async saveMessage(sessionId: string, role: 'user' | 'model', parts: any[]): Promise<void> {
-    if (!this.db) {
+    if (!this.db && !this.postgresPool) {
       throw new Error('Database not initialized. Call init() first.');
     }
 
-    await this.db.run(
-      `INSERT INTO episodic_memory (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)`,
-      sessionId,
-      role,
-      JSON.stringify(parts),
-      Date.now()
-    );
+    if (this.db) {
+      await this.db.run(
+        `INSERT INTO episodic_memory (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)`,
+        sessionId,
+        role,
+        JSON.stringify(parts),
+        Date.now()
+      );
+    } else if (this.postgresPool) {
+      await this.postgresPool.query(
+        `INSERT INTO episodic_memory (session_id, role, content, timestamp) VALUES ($1, $2, $3, $4)`,
+        [sessionId, role, JSON.stringify(parts), Date.now()]
+      );
+    }
 
     if (this.sessionSearchEngine) {
       const textPart = Array.isArray(parts) ? parts.map((p: any) => p?.text || JSON.stringify(p)).join(' ') : String(parts);
@@ -492,18 +515,28 @@ export class EpisodicMemory {
     limit: number = 40,
     options?: { includeTimestamps?: boolean }
   ): Promise<Message[]> {
-    if (!this.db) {
+    if (!this.db && !this.postgresPool) {
       throw new Error('Database not initialized. Call init() first.');
     }
 
-    const rows = await this.db.all(
-      `SELECT role, content, timestamp FROM episodic_memory 
-       WHERE session_id = ? 
-       ORDER BY timestamp DESC, id DESC 
-       LIMIT ?`,
-      sessionId,
-      limit
-    );
+    const rows = this.db
+      ? await this.db.all(
+          `SELECT role, content, timestamp FROM episodic_memory 
+           WHERE session_id = ? 
+           ORDER BY timestamp DESC, id DESC 
+           LIMIT ?`,
+          sessionId,
+          limit
+        )
+      : (
+          await this.postgresPool.query(
+            `SELECT role, content, timestamp FROM episodic_memory 
+             WHERE session_id = $1 
+             ORDER BY timestamp DESC, id DESC 
+             LIMIT $2`,
+            [sessionId, limit]
+          )
+        ).rows;
 
     // Rows are retrieved newest first, reverse them to restore chronological order
     return rows.reverse().map((row: any) => rowToMessage(row, options?.includeTimestamps === true));

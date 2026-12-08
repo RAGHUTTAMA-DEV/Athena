@@ -1,4 +1,5 @@
 import { chromium } from 'playwright';
+import { probeDockerDaemon } from './dockerBackend.js';
 
 /**
  * P4B Capability Registry (spec section 71 — "no fake capabilities").
@@ -182,6 +183,15 @@ export function seedP4CCapabilities(registry: CapabilityRegistry): void {
     name: 'Multi-tab and window management',
     status: 'real',
     phase: 'P4C'
+  });
+
+  const dockerProbe = probeDockerDaemon();
+  registry.register({
+    id: 'execution.docker',
+    name: 'Docker container sandbox backend',
+    status: dockerProbe.available ? 'real' : 'unsupported',
+    reason: dockerProbe.available ? `Docker daemon v${dockerProbe.version}` : (dockerProbe.reason || 'Docker daemon not detected'),
+    phase: 'P13B'
   });
 
   registry.register({

@@ -69,7 +69,7 @@ export async function createStorage(config?: StorageConfig): Promise<Initialized
     };
   } else {
     // SQLite default
-    const dbPath = config?.sqlitePath || process.env.DATABASE_PATH || './state.db';
+    const dbPath = config?.sqlitePath || process.env.SQLITE_PATH || process.env.DATABASE_PATH || './state.db';
     const athenaDb = await AthenaDatabase.open(dbPath);
     const sqliteHandle = athenaDb.getHandle();
     const sqliteStores = createSqliteStores(sqliteHandle);
