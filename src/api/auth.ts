@@ -66,6 +66,7 @@ export function authMiddleware(optionsOrKey?: string | AuthMiddlewareOptions) {
     // Exclude health and documentation from auth
     if (
       req.path.startsWith('/health') ||
+      req.path.startsWith('/metrics') ||
       req.path.startsWith('/docs') ||
       req.path.startsWith('/api/v1/openapi.json')
     ) {
@@ -98,7 +99,12 @@ export function authMiddleware(optionsOrKey?: string | AuthMiddlewareOptions) {
 
     const authHeader = req.headers.authorization;
     const customHeader = req.headers['x-api-key'] as string | undefined;
-    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : customHeader?.trim();
+    const queryToken = req.method === 'GET' && req.path.endsWith('/events')
+      ? ((req.query.apiKey || req.query.token) as string | undefined)
+      : undefined;
+    const token = authHeader?.startsWith('Bearer ')
+      ? authHeader.slice(7).trim()
+      : (customHeader?.trim() || queryToken?.trim());
 
     if (!token) {
       return res.status(401).json({

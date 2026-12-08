@@ -207,7 +207,7 @@ export class MCPManager {
 
     const initPromises = serverEntries.map(async ([serverName, serverConfig]) => {
       const serverTools: Tool[] = [];
-      const timeoutMs = (serverConfig as any).timeoutMs || 30000;
+      const timeoutMs = (serverConfig as any).timeoutMs || parseInt(process.env.MCP_INIT_TIMEOUT_MS || '60000', 10);
 
       const initSingleServer = async () => {
         const validation = validateMcpServerConfig(serverName, serverConfig);

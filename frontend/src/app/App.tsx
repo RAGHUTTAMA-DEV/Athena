@@ -12,6 +12,7 @@ import { AutomationsPage } from '../pages/automations/AutomationsPage';
 import { WorkflowsPage } from '../pages/workflows/WorkflowsPage';
 import { KnowledgePage } from '../pages/knowledge/KnowledgePage';
 import { AgentStudioPage } from '../pages/agents/AgentStudioPage';
+import { SecurityOpsPage } from '../pages/security/SecurityOpsPage';
 import { ConnectionStatus } from '../types/events';
 import { AthenaSSEClient } from '../lib/events/sseClient';
 import { apiClient } from '../lib/api/client';
@@ -87,10 +88,17 @@ export const App: React.FC = () => {
 
     sse.connect();
 
+    const onAuthChanged = () => {
+      setRefreshTrigger((n) => n + 1);
+      apiClient.checkHealthReady().then(() => setConnectionStatus('connected')).catch(() => setConnectionStatus('disconnected'));
+    };
+    window.addEventListener('athena-auth-changed', onAuthChanged);
+
     return () => {
+      window.removeEventListener('athena-auth-changed', onAuthChanged);
       sse.close();
     };
-  }, [activeSessionId, refreshGlobalCounts]);
+  }, [activeSessionId, refreshGlobalCounts, refreshTrigger]);
 
   const handleAbortRun = async (runId: string) => {
     try {
@@ -148,6 +156,7 @@ export const App: React.FC = () => {
           <Route path="knowledge" element={<KnowledgePage />} />
           <Route path="agents" element={<AgentStudioPage />} />
           <Route path="tools" element={<ToolsPage />} />
+          <Route path="security" element={<SecurityOpsPage />} />
           <Route path="inspection" element={<InspectionPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>

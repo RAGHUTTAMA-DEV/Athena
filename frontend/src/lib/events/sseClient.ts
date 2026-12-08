@@ -98,6 +98,10 @@ export class AthenaSSEClient {
     this.setStatus(this.reconnectAttempts === 0 ? 'connecting' : 'reconnecting');
 
     const sseUrl = new URL(this.url);
+    if (typeof window !== 'undefined') {
+      const apiKey = localStorage.getItem('athena_api_key');
+      if (apiKey) sseUrl.searchParams.set('apiKey', apiKey);
+    }
     if (this.lastEventId) {
       sseUrl.searchParams.set('lastEventId', this.lastEventId);
     }

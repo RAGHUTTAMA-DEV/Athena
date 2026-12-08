@@ -14,6 +14,7 @@ import {
   BookOpen,
   Bot,
   GitBranch,
+  Shield,
 } from 'lucide-react';
 import { RunRecord, SessionSummary } from '../../types/api';
 import { apiClient } from '../../lib/api/client';
@@ -57,6 +58,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { name: 'Artifacts', path: '/artifacts', icon: FileText },
     { name: 'Agent Studio', path: '/agents', icon: Bot },
     { name: 'Tools & MCP', path: '/tools', icon: Wrench },
+    { name: 'Security & Ops', path: '/security', icon: Shield },
     { name: 'Inspection', path: '/inspection', icon: Eye },
   ];
 

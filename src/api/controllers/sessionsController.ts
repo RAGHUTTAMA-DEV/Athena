@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { DispatchService } from '../services/dispatchService.js';
 import { HydrationService } from '../services/hydrationService.js';
 import { SSEManager } from '../events/sseManager.js';
+import { BudgetExceededError } from '../../runtime/budgetGuard.js';
 
 function isSubagentSession(sessionId: string): boolean {
   return sessionId.includes('_sub_') || sessionId.startsWith('sub_');
@@ -40,10 +41,23 @@ export class SessionsController {
         idempotencyKey,
         attachments: req.body?.attachments,
         metadata: req.body?.metadata,
-        workspaceId: req.auth?.workspaceId
+        workspaceId: req.auth?.workspaceId,
+        apiKeyScope: req.auth?.userId || 'default'
       });
       res.status(result.isDuplicate ? 200 : 202).json(result);
     } catch (err: any) {
+      if (err instanceof BudgetExceededError || err?.code === 'BUDGET_EXCEEDED') {
+        res.setHeader('Retry-After', String(err.retryAfterSeconds || 3600));
+        res.status(429).json({
+          error: {
+            code: 'BUDGET_EXCEEDED',
+            message: err.message,
+            requestId: req.id,
+            details: { retryAfterSeconds: err.retryAfterSeconds || 3600 }
+          }
+        });
+        return;
+      }
       res.status(400).json({
         error: {
           code: 'DISPATCH_FAILED',

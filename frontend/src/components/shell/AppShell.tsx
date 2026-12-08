@@ -60,6 +60,8 @@ export const AppShell: React.FC<AppShellProps> = ({
         return [...base, { label: 'Agent Studio' }];
       case '/tools':
         return [...base, { label: 'Tools & MCP' }];
+      case '/security':
+        return [...base, { label: 'Security & Ops' }];
       case '/inspection':
         return [...base, { label: 'Inspection' }];
       default:

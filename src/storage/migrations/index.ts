@@ -1046,6 +1046,70 @@ const migrationV2P13aPairing: Migration = {
   }
 };
 
+const migrationV2P13cOperations: Migration = {
+  version: 15,
+  name: 'v2_p13c_operations',
+  up: async (db: Database) => {
+    await tryExec(db, `
+      CREATE TABLE IF NOT EXISTS run_jobs (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        status TEXT NOT NULL,
+        worker_id TEXT,
+        lease_expires_at INTEGER,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        idempotency_key TEXT,
+        error TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_run_jobs_status ON run_jobs(status, created_at);
+      CREATE INDEX IF NOT EXISTS idx_run_jobs_lease ON run_jobs(status, lease_expires_at);
+
+      CREATE TABLE IF NOT EXISTS audit_logs (
+        id TEXT PRIMARY KEY,
+        event_type TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        target TEXT,
+        details TEXT,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_type ON audit_logs(event_type, created_at);
+
+      CREATE TABLE IF NOT EXISTS budget_usage (
+        scope_key TEXT NOT NULL,
+        day_key TEXT NOT NULL,
+        tokens_used INTEGER NOT NULL DEFAULT 0,
+        cost_usd REAL NOT NULL DEFAULT 0,
+        requests_count INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (scope_key, day_key)
+      );
+    `);
+  }
+};
+
+const migrationV2P13dApprovalRules: Migration = {
+  version: 16,
+  name: 'v2_p13d_approval_rules',
+  up: async (db: Database) => {
+    await tryExec(db, `
+      CREATE TABLE IF NOT EXISTS approval_rules (
+        id TEXT PRIMARY KEY,
+        tool TEXT NOT NULL,
+        pattern TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        decision TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_approval_rules_tool ON approval_rules(tool);
+    `);
+  }
+};
+
 export const MIGRATIONS: Migration[] = [
   migrationV1Baseline,
   migrationV2P1AgentFoundation,
@@ -1060,7 +1124,9 @@ export const MIGRATIONS: Migration[] = [
   migrationV2P9MultimodalVoice,
   migrationV2P11Reliability,
   migrationV2P13Workflows,
-  migrationV2P13aPairing
+  migrationV2P13aPairing,
+  migrationV2P13cOperations,
+  migrationV2P13dApprovalRules
 ];
 
 

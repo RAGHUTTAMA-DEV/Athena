@@ -727,5 +727,67 @@ export const POSTGRES_MIGRATIONS: PostgresMigration[] = [
         );
       `);
     }
+  },
+  {
+    version: 15,
+    name: 'v2_p13c_operations',
+    up: async (client) => {
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS run_jobs (
+          id TEXT PRIMARY KEY,
+          run_id TEXT NOT NULL,
+          session_id TEXT NOT NULL,
+          payload TEXT NOT NULL,
+          status TEXT NOT NULL,
+          worker_id TEXT,
+          lease_expires_at BIGINT,
+          attempts INT NOT NULL DEFAULT 0,
+          idempotency_key TEXT,
+          error TEXT,
+          created_at BIGINT NOT NULL,
+          updated_at BIGINT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_run_jobs_status ON run_jobs(status, created_at);
+        CREATE INDEX IF NOT EXISTS idx_run_jobs_lease ON run_jobs(status, lease_expires_at);
+
+        CREATE TABLE IF NOT EXISTS audit_logs (
+          id TEXT PRIMARY KEY,
+          event_type TEXT NOT NULL,
+          actor TEXT NOT NULL,
+          target TEXT,
+          details TEXT,
+          created_at BIGINT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_audit_logs_type ON audit_logs(event_type, created_at);
+
+        CREATE TABLE IF NOT EXISTS budget_usage (
+          scope_key TEXT NOT NULL,
+          day_key TEXT NOT NULL,
+          tokens_used BIGINT NOT NULL DEFAULT 0,
+          cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+          requests_count BIGINT NOT NULL DEFAULT 0,
+          updated_at BIGINT NOT NULL,
+          PRIMARY KEY (scope_key, day_key)
+        );
+      `);
+    }
+  },
+  {
+    version: 16,
+    name: 'v2_p13d_approval_rules',
+    up: async (client) => {
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS approval_rules (
+          id TEXT PRIMARY KEY,
+          tool TEXT NOT NULL,
+          pattern TEXT NOT NULL,
+          scope TEXT NOT NULL,
+          decision TEXT NOT NULL,
+          created_at BIGINT NOT NULL,
+          expires_at BIGINT
+        );
+        CREATE INDEX IF NOT EXISTS idx_approval_rules_tool ON approval_rules(tool);
+      `);
+    }
   }
 ];

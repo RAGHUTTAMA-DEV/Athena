@@ -3,6 +3,9 @@ import { RunState } from '../../runtime/runState.js';
 import { SSEManager } from '../events/sseManager.js';
 import { createEventEnvelope } from '../events/eventEnvelope.js';
 import { ApprovalService } from './approvalService.js';
+import { runsTotal, runDurationSeconds, queueDepthGauge } from '../../observability/metrics.js';
+import { DurableRunQueue } from './durableQueue.js';
+import { BudgetGuard, BudgetExceededError } from '../../runtime/budgetGuard.js';
 
 function kindOfTool(name: string): string {
   const n = (name || '').toLowerCase();
@@ -31,6 +34,7 @@ export interface DispatchMessageInput {
   attachments?: any[];
   metadata?: Record<string, any>;
   workspaceId?: number;
+  apiKeyScope?: string;
 }
 
 export interface DispatchResult {
@@ -54,12 +58,15 @@ export type AgentRunner = (
 
 export class DispatchService {
   private idempotencyCache: Map<string, DispatchResult> = new Map();
+  private activeRuns: Map<string, Promise<void>> = new Map();
 
   constructor(
     private runStore: RunStore,
     private sseManager: SSEManager,
     private runner?: AgentRunner,
-    private approvalService?: ApprovalService
+    private approvalService?: ApprovalService,
+    private durableQueue?: DurableRunQueue,
+    private budgetGuard?: BudgetGuard
   ) {}
 
   async submitMessage(input: DispatchMessageInput): Promise<DispatchResult> {
@@ -75,6 +82,17 @@ export class DispatchService {
     if (input.idempotencyKey && this.idempotencyCache.has(input.idempotencyKey)) {
       const cached = this.idempotencyCache.get(input.idempotencyKey)!;
       return { ...cached, isDuplicate: true };
+    }
+
+    // 1.5 Budget & Kill-Switch Gate (R8)
+    if (this.budgetGuard) {
+      const budgetCheck = await this.budgetGuard.checkAndConsume(
+        input.apiKeyScope || 'default',
+        input.sessionId
+      );
+      if (!budgetCheck.allowed) {
+        throw new BudgetExceededError(budgetCheck.reason || 'Budget exceeded', budgetCheck.retryAfterSeconds);
+      }
     }
 
     const now = Date.now();
@@ -132,20 +150,56 @@ export class DispatchService {
       this.idempotencyCache.set(input.idempotencyKey, result);
     }
 
-    // 4. Asynchronously launch background agent execution if a runner is attached
-    if (this.runner) {
-      setImmediate(() => {
-        this.executeRun(input, runId, messageId).catch((err) => {
-          console.error(`[DispatchService] Unhandled error in run ${runId}:`, err);
+    // 4. Enqueue to durable worker queue if configured, else launch inline
+    if (this.durableQueue && process.env.ATHENA_QUEUE_MODE === 'worker') {
+      await this.durableQueue.enqueue({
+        runId,
+        sessionId: input.sessionId,
+        payload: { content: input.content, attachments: input.attachments, metadata: input.metadata, workspaceId: input.workspaceId },
+        idempotencyKey: input.idempotencyKey
+      });
+    } else if (this.runner) {
+      queueDepthGauge.inc();
+      const runPromise = new Promise<void>((resolve) => {
+        setImmediate(() => {
+          queueDepthGauge.dec();
+          this.executeRun(input, runId, messageId)
+            .catch((err) => {
+              console.error(`[DispatchService] Unhandled error in run ${runId}:`, err);
+            })
+            .finally(() => {
+              this.activeRuns.delete(runId);
+              resolve();
+            });
         });
       });
+      this.activeRuns.set(runId, runPromise);
     }
 
     return result;
   }
 
+  async drain(options?: { timeoutMs?: number }): Promise<{ drained: boolean; remaining: number }> {
+    const timeoutMs = options?.timeoutMs ?? 30_000;
+    if (this.activeRuns.size === 0) {
+      return { drained: true, remaining: 0 };
+    }
+    const all = Promise.allSettled(Array.from(this.activeRuns.values()));
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), timeoutMs);
+    });
+    const res = await Promise.race([all.then(() => 'drained' as const), timeout]);
+    if (timer) clearTimeout(timer);
+    return {
+      drained: res === 'drained',
+      remaining: this.activeRuns.size
+    };
+  }
+
   private async executeRun(input: DispatchMessageInput, runId: string, messageId: string): Promise<void> {
     if (!this.runner) return;
+    const startMs = Date.now();
 
     try {
       await this.runStore.update(runId, { status: 'running' });

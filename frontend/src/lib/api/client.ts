@@ -22,16 +22,33 @@ export class AthenaApiClient {
 
   constructor(config: ApiClientConfig = {}) {
     this.baseUrl = (config.baseUrl !== undefined ? config.baseUrl : DEFAULT_API_BASE).replace(/\/+$/, '');
-    this.apiKey = config.apiKey;
-    this.workspaceId = config.workspaceId;
+    this.apiKey = config.apiKey ?? (typeof window !== 'undefined' ? localStorage.getItem('athena_api_key') || undefined : undefined);
+    this.workspaceId = config.workspaceId ?? (typeof window !== 'undefined' ? localStorage.getItem('athena_workspace_id') || undefined : undefined);
+  }
+
+  getApiKey(): string | undefined {
+    return this.apiKey;
+  }
+
+  getWorkspaceId(): string | undefined {
+    return this.workspaceId;
   }
 
   setApiKey(key?: string) {
-    this.apiKey = key;
+    this.apiKey = key?.trim() || undefined;
+    if (typeof window !== 'undefined') {
+      if (this.apiKey) localStorage.setItem('athena_api_key', this.apiKey);
+      else localStorage.removeItem('athena_api_key');
+      window.dispatchEvent(new Event('athena-auth-changed'));
+    }
   }
 
   setWorkspaceId(id?: string) {
-    this.workspaceId = id;
+    this.workspaceId = id?.trim() || undefined;
+    if (typeof window !== 'undefined') {
+      if (this.workspaceId) localStorage.setItem('athena_workspace_id', this.workspaceId);
+      else localStorage.removeItem('athena_workspace_id');
+    }
   }
 
   private async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
@@ -527,6 +544,64 @@ export class AthenaApiClient {
 
   async disconnectIntegration(id: string): Promise<void> {
     await this.request(`/api/v1/integrations/${id}`, { method: 'DELETE' });
+  }
+
+  // P13 Hardening: Pairing, Approval Rules, Audit, Data Safety, Metrics, Skill Scan
+  async listPairingRequests(): Promise<any[]> {
+    const res = await this.request<{ requests: any[] }>('/api/v1/pairing/requests');
+    return res.requests || [];
+  }
+
+  async approvePairing(channel: string, code: string, role: 'collaborator' | 'owner' = 'collaborator'): Promise<any> {
+    return this.request('/api/v1/pairing/approve', {
+      method: 'POST',
+      body: JSON.stringify({ channel, code, role }),
+    });
+  }
+
+  async listApprovalRules(): Promise<any[]> {
+    const res = await this.request<{ rules: any[] }>('/api/v1/approvals/rules');
+    return res.rules || [];
+  }
+
+  async createApprovalRule(input: { tool: string; pattern: string; decision: 'allow' | 'deny'; scope?: 'workspace' | 'global' }): Promise<any> {
+    return this.request('/api/v1/approvals/rules', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  async revokeApprovalRule(ruleId: string): Promise<any> {
+    return this.request(`/api/v1/approvals/rules/${ruleId}`, { method: 'DELETE' });
+  }
+
+  async listAuditLogs(limit = 50): Promise<any[]> {
+    const res = await this.request<{ logs: any[] }>(`/api/v1/system/audit?limit=${limit}`);
+    return res.logs || [];
+  }
+
+  async exportUserData(): Promise<any> {
+    return this.request('/api/v1/system/export');
+  }
+
+  async purgeWorkspaceData(): Promise<any> {
+    return this.request('/api/v1/system/purge', { method: 'POST' });
+  }
+
+  async deleteMemory(id: string): Promise<any> {
+    return this.request(`/api/v1/memory/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  async importSkillMd(content: string, explicitApprove = false): Promise<any> {
+    return this.request('/api/v1/skills/import', {
+      method: 'POST',
+      body: JSON.stringify({ content, explicitApprove }),
+    });
+  }
+
+  async getMetricsText(): Promise<string> {
+    const res = await fetch(`${this.baseUrl}/metrics`);
+    return res.text();
   }
 }
 

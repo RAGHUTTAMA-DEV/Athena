@@ -1,0 +1,63 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-athena}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-athena_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-athena}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-athena} -d ${POSTGRES_DB:-athena}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      args:
+        INSTALL_PLAYWRIGHT: "0"
+    ports:
+      - "127.0.0.1:4000:4000"
+    environment:
+      PORT: 4000
+      HOST: 0.0.0.0
+      DATABASE_DRIVER: postgres
+      DATABASE_URL: postgresql://${POSTGRES_USER:-athena}:${POSTGRES_PASSWORD:-athena_change_me}@postgres:5432/${POSTGRES_DB:-athena}
+      ATHENA_API_KEY: ${ATHENA_API_KEY:?Set ATHENA_API_KEY (>=32 chars)}
+      ATHENA_VAULT_KEY: ${ATHENA_VAULT_KEY:-}
+      ATHENA_QUEUE_MODE: worker
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      args:
+        INSTALL_PLAYWRIGHT: "1"
+    command: ["node", "dist/api/worker.js"]
+    environment:
+      DATABASE_DRIVER: postgres
+      DATABASE_URL: postgresql://${POSTGRES_USER:-athena}:${POSTGRES_PASSWORD:-athena_change_me}@postgres:5432/${POSTGRES_DB:-athena}
+      ATHENA_VAULT_KEY: ${ATHENA_VAULT_KEY:-}
+      WORKER_CONCURRENCY: 4
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["ollama"]
+    volumes:
+      - ollamadata:/root/.ollama
+
+volumes:
+  pgdata:
+  ollamadata:

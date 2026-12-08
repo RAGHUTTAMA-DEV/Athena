@@ -54,7 +54,12 @@ export function resolveServerConfig(env: NodeJS.ProcessEnv = process.env): Resol
     .filter((s) => s && s !== '*');
 
   if (corsOrigins.length === 0) {
-    corsOrigins.push(`http://localhost:${port}`, `http://127.0.0.1:${port}`);
+    corsOrigins.push(
+      `http://localhost:${port}`,
+      `http://127.0.0.1:${port}`,
+      'http://localhost:5173',
+      'http://127.0.0.1:5173'
+    );
   }
 
   return {
@@ -124,12 +129,22 @@ async function bootstrap() {
 `);
   });
 
+  let shuttingDown = false;
   const shutdown = async (signal: string) => {
-    console.log(`\nReceived ${signal}. Gracefully shutting down Athena server...`);
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`\nReceived ${signal}. Draining Athena server...`);
+    const hardStop = setTimeout(() => {
+      console.error('Graceful shutdown exceeded 45s deadline; forcing exit.');
+      process.exit(1);
+    }, 45_000);
+    hardStop.unref();
+
     try {
+      app.setReady?.(false);
       await mcpManager.closeAll();
       await app.close();
-      console.log('✔ Server, MCP connections, and database storage closed cleanly.');
+      console.log('✔ Server drained, MCP connections and database storage closed cleanly.');
       process.exit(0);
     } catch (err) {
       console.error('Error during shutdown:', err);
@@ -139,6 +154,13 @@ async function bootstrap() {
 
   process.on('SIGINT', () => shutdown('SIGINT'));
   process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('unhandledRejection', (err) => {
+    console.error('[unhandledRejection]', err);
+  });
+  process.on('uncaughtException', (err) => {
+    console.error('[uncaughtException]', err);
+    shutdown('uncaughtException');
+  });
 }
 
 const isMainModule =

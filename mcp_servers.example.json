@@ -4,7 +4,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "@modelcontextprotocol/server-filesystem@2025.3.28",
+        "@modelcontextprotocol/server-filesystem@2.4.2",
         "${workspaceRoot}"
       ],
       "trust": "untrusted",

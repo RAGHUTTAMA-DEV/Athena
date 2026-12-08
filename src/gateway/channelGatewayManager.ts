@@ -13,6 +13,7 @@ import { PromptDefense } from '../security/promptDefense.js';
 import { CredentialManager } from '../security/credentialManager.js';
 import { Principal, policyForRole } from '../security/principal.js';
 import { PairingManager, PairingBackend } from './pairingManager.js';
+import { ActiveRunRegistry, handleSlashCommand, isSlashCommand } from './slashCommands.js';
 
 export type DmPolicy = 'pairing' | 'allowlist' | 'open';
 
@@ -69,6 +70,7 @@ export class ChannelGatewayManager {
   private agent?: Agent;
   private config: ChannelGatewayConfig;
   private pairingManager: PairingManager;
+  private activeRuns: ActiveRunRegistry = new ActiveRunRegistry();
 
   constructor(store: CommunicationStore, agent?: Agent, config: ChannelGatewayConfig = {}) {
     this.store = store;
@@ -324,11 +326,47 @@ export class ChannelGatewayManager {
       }
     }
 
-    // 6. Execute Agent Core Reasoning Loop with Principal & ToolPolicy (S2)
+    // 5.5 Owner-only Slash Commands & Interrupt-and-Redirect (F4)
+    const sessionId = conversation.activeSessionId || `${msg.channelType}_${msg.externalThreadId}`;
+    if (isSlashCommand(effectiveContent)) {
+      const slashRes = await handleSlashCommand(effectiveContent, {
+        sessionId,
+        role,
+        onStopRun: (sid) => this.activeRuns.stop(sid),
+        onNewSession: async (sid) => {
+          if (this.agent && typeof (this.agent as any).clearHistory === 'function') {
+            await (this.agent as any).clearHistory(sid);
+          }
+        },
+        onStatus: () => `Session: ${sessionId} | Active run: ${this.activeRuns.hasActive(sessionId)}`
+      });
+      if (slashRes.handled) {
+        const replyText = slashRes.reply || 'Done.';
+        const adapter = this.adapters.get(msg.channelType);
+        if (adapter) {
+          await adapter.send({
+            channelId: msg.channelId,
+            channelType: msg.channelType,
+            conversationId: conversation.id,
+            recipientId: participant.externalUserId,
+            externalThreadId: msg.externalThreadId,
+            content: replyText,
+            replyToId: msg.id
+          });
+        }
+        return {
+          success: slashRes.allowed,
+          policyBlocked: !slashRes.allowed,
+          error: slashRes.allowed ? undefined : replyText
+        };
+      }
+    }
+
+    // 6. Execute Agent Core Reasoning Loop with Principal & ToolPolicy (S2) & Interrupt-and-Redirect (F4)
     let responseText = '';
     if (this.agent) {
+      const cts = this.activeRuns.register(sessionId);
       try {
-        const sessionId = conversation.activeSessionId || `${msg.channelType}_${msg.externalThreadId}`;
         const principal: Principal =
           role === 'owner'
             ? { role: 'owner', id: msg.sender.externalUserId }
@@ -338,11 +376,14 @@ export class ChannelGatewayManager {
         const runRes = await this.agent.run(effectiveContent, [], {
           sessionId,
           principal,
-          toolPolicy: policyForRole(role)
+          toolPolicy: policyForRole(role),
+          cancellationToken: cts.token
         });
         responseText = (runRes as any)?.output || (runRes as any)?.result || String(runRes || '');
       } catch (err: any) {
         responseText = `An error occurred while processing your request: ${err.message}`;
+      } finally {
+        this.activeRuns.clear(sessionId, cts);
       }
     } else {
       responseText = `[Athena Core Echo via ${msg.channelType}]: Received: ${effectiveContent}`;

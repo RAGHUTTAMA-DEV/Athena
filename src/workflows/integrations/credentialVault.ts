@@ -158,4 +158,42 @@ export class CredentialVault {
     const thresholdMs = thresholdMinutes * 60 * 1000;
     return Date.now() >= (cred.expiresAt - thresholdMs);
   }
+
+  /**
+   * Rotates the vault master key by decrypting all stored credentials with the
+   * current key and re-encrypting them with the new key.
+   */
+  async rotateKey(newKeyEnv: string): Promise<number> {
+    const newKey = this.resolveVaultKey(newKeyEnv);
+    const rows = await this.db.all(`SELECT * FROM integration_credentials`);
+    let rotated = 0;
+
+    for (const row of rows) {
+      const accessToken = this.decrypt(row.encrypted_token);
+      const refreshToken = row.refresh_token ? this.decrypt(row.refresh_token) : null;
+
+      const encryptWithKey = (plaintext: string, key: Buffer): string => {
+        const iv = crypto.randomBytes(IV_LENGTH);
+        const cipher = crypto.createCipheriv(ALGORITHM, key, iv);
+        const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+        const authTag = cipher.getAuthTag();
+        return Buffer.concat([iv, authTag, encrypted]).toString('base64');
+      };
+
+      const nextAccess = encryptWithKey(accessToken, newKey);
+      const nextRefresh = refreshToken ? encryptWithKey(refreshToken, newKey) : null;
+
+      await this.db.run(
+        `UPDATE integration_credentials SET encrypted_token = ?, refresh_token = ?, updated_at = ? WHERE service_id = ?`,
+        nextAccess,
+        nextRefresh,
+        Date.now(),
+        row.service_id
+      );
+      rotated++;
+    }
+
+    this.key = newKey;
+    return rotated;
+  }
 }

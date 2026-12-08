@@ -474,6 +474,26 @@ npm run test:anti_parroting     # Anti-parroting & recall checks
 
 ---
 
+## 🚀 Production Deployment
+
+1. **Required Environment Variables**
+   - `ATHENA_API_KEY`: Strong random key (`>= 32` chars, no placeholders).
+   - `ATHENA_VAULT_KEY`: 64-char hex master key for `CredentialVault` (`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`).
+   - `HOST=127.0.0.1` (default loopback) behind a TLS reverse proxy (Nginx / Caddy / Traefik).
+   - `CORS_ORIGINS`: Explicit comma-separated origin allowlist.
+   - `DATABASE_DRIVER=postgres` + `DATABASE_URL` + `ATHENA_QUEUE_MODE=worker` when running split `api` + `worker` containers via `docker-compose.yml`.
+
+2. **Running with Docker Compose**
+   ```bash
+   docker compose up -d --build
+   ```
+
+3. **Backups & Restore**
+   - **PostgreSQL:** `pg_dump "$DATABASE_URL" -Fc -f athena_backup.dump` / `pg_restore -d "$DATABASE_URL" athena_backup.dump`
+   - **SQLite:** `sqlite3 state.db ".backup 'state_backup.db'"`
+
+---
+
 ## 📜 License
 
 Distributed under the ISC License. See `LICENSE` for details.

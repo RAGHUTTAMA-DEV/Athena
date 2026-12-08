@@ -546,7 +546,138 @@ async function startCli(mcpTools = 0) {
   askPrompt();
 }
 
+async function runCliSubcommandIfAny(): Promise<void> {
+  const sub = process.argv[2]?.toLowerCase();
+  if (!sub) return;
+
+  if (sub === 'setup') {
+    const { runSetup } = await import('./cli/setupDoctor.js');
+    const res = runSetup();
+    console.log(`✔ Setup complete.\n  Config: ${res.configPath}\n  Env:    ${res.envPath}\n  API Key generated.`);
+    process.exit(0);
+  }
+
+  if (sub === 'doctor') {
+    const { runDoctor } = await import('./cli/setupDoctor.js');
+    const res = await runDoctor();
+    for (const c of res.checks) {
+      console.log(`[${c.status}] ${c.name}: ${c.message}`);
+    }
+    process.exit(res.ok ? 0 : 1);
+  }
+
+  if (sub === 'gateway') {
+    const { getGatewayServiceSpec } = await import('./cli/setupDoctor.js');
+    const spec = getGatewayServiceSpec();
+    console.log(`Gateway Service Manager: ${spec.manager}\nCommand:\n  ${spec.command}`);
+    process.exit(0);
+  }
+
+  if (sub === 'skills' && process.argv[3]?.toLowerCase() === 'import') {
+    const fsSync = await import('node:fs');
+    const { importSkillMd } = await import('./learning/skillEcosystem.js');
+    const srcPath = process.argv[4];
+    const approve = process.argv.includes('--approve');
+    if (!srcPath || !fsSync.existsSync(srcPath)) {
+      console.error('Usage: athena skills import <path-to-SKILL.md> [--approve]');
+      process.exit(1);
+    }
+    const res = importSkillMd(fsSync.readFileSync(srcPath, 'utf8'), undefined, { explicitApprove: approve });
+    console.log(`✔ Imported skill "${res.skillName}" (${res.status}) -> ${res.path}`);
+    process.exit(0);
+  }
+
+  if (sub === 'approvals' && process.argv[3]?.toLowerCase() === 'rules') {
+    const { createStorage } = await import('./storage/storeFactory.js');
+    const { ApprovalRulesStore } = await import('./reliability/approvalRules.js');
+    const storage = await createStorage();
+    const store = new ApprovalRulesStore({ sqliteDb: storage.sqliteDb, pgPool: storage.postgresDb?.getPool?.() });
+    const action = process.argv[4]?.toLowerCase();
+    if (action === 'list') {
+      const rules = await store.listRules();
+      if (rules.length === 0) {
+        console.log('No persisted approval rules configured.');
+      } else {
+        console.table(rules);
+      }
+    } else if (action === 'revoke' && process.argv[5]) {
+      const ok = await store.revokeRule(process.argv[5]);
+      console.log(ok ? `✔ Revoked rule ${process.argv[5]}` : `Rule not found: ${process.argv[5]}`);
+    } else {
+      console.error('Usage: athena approvals rules <list|revoke <id>>');
+      process.exit(1);
+    }
+    await storage.close();
+    process.exit(0);
+  }
+
+  if (sub === 'identity' && process.argv[3]?.toLowerCase() === 'import') {
+    const fsSync = await import('node:fs');
+    const soulFile = process.argv[4] || './SOUL.md';
+    if (!fsSync.existsSync(soulFile)) {
+      console.error(`File not found: ${soulFile}`);
+      process.exit(1);
+    }
+    const { createStorage } = await import('./storage/storeFactory.js');
+    const storage = await createStorage();
+    const soulContent = fsSync.readFileSync(soulFile, 'utf8');
+    const agentStore = storage.stores.agent;
+    if (agentStore?.getActive && agentStore?.save) {
+      const profile = await agentStore.getActive();
+      if (profile) {
+        profile.soul = soulContent;
+        await agentStore.save(profile);
+        console.log(`✔ Imported ${soulFile} into active agent profile.`);
+      }
+    }
+    await storage.close();
+    process.exit(0);
+  }
+
+  if (sub === 'pairing') {
+    const { createStorage } = await import('./storage/storeFactory.js');
+    const { PairingManager } = await import('./gateway/pairingManager.js');
+    const storage = await createStorage();
+    const pm = new PairingManager({ sqliteDb: storage.sqliteDb, pgPool: storage.postgresDb?.getPool?.() });
+    const action = process.argv[3]?.toLowerCase();
+    if (action === 'list') {
+      const pending = await pm.listPending();
+      if (pending.length === 0) {
+        console.log('No pending pairing requests.');
+      } else {
+        console.table(pending.map((r) => ({
+          id: r.id,
+          channel: r.channel,
+          externalUserId: r.externalUserId,
+          expiresAt: new Date(r.expiresAt).toISOString()
+        })));
+      }
+    } else if (action === 'approve') {
+      const channel = process.argv[4];
+      const code = process.argv[5];
+      const role = (process.argv[6] as any) || 'collaborator';
+      if (!channel || !code) {
+        console.error('Usage: athena pairing approve <channel> <code> [collaborator|owner]');
+        process.exit(1);
+      }
+      const res = await pm.approve(channel, code, role);
+      if (!res.ok) {
+        console.error(`Pairing failed: ${res.reason}`);
+        process.exit(1);
+      }
+      console.log(`Approved ${res.externalUserId} on ${channel} with role ${res.role}`);
+    } else {
+      console.error('Usage: athena pairing <list|approve>');
+      process.exit(1);
+    }
+    await storage.close();
+    process.exit(0);
+  }
+}
+
 async function main() {
+  await runCliSubcommandIfAny();
+
   const mcpManager = new MCPManager();
   let mcpCount = 0;
 
@@ -581,47 +712,6 @@ async function main() {
   });
 
   const args = process.argv.map(arg => arg.toLowerCase());
-
-  if (process.argv[2]?.toLowerCase() === 'pairing') {
-    const { createStorage } = await import('./storage/storeFactory.js');
-    const { PairingManager } = await import('./gateway/pairingManager.js');
-    const storage = await createStorage();
-    const pm = new PairingManager({ sqliteDb: storage.sqliteDb, pgPool: storage.postgresDb?.getPool?.() });
-    const sub = process.argv[3]?.toLowerCase();
-    if (sub === 'list') {
-      const pending = await pm.listPending();
-      if (pending.length === 0) {
-        console.log('No pending pairing requests.');
-      } else {
-        console.table(pending.map((r) => ({
-          id: r.id,
-          channel: r.channel,
-          externalUserId: r.externalUserId,
-          expiresAt: new Date(r.expiresAt).toISOString()
-        })));
-      }
-    } else if (sub === 'approve') {
-      const channel = process.argv[4];
-      const code = process.argv[5];
-      const role = (process.argv[6] as any) || 'collaborator';
-      if (!channel || !code) {
-        console.error('Usage: athena pairing approve <channel> <code> [collaborator|owner]');
-        process.exit(1);
-      }
-      const res = await pm.approve(channel, code, role);
-      if (!res.ok) {
-        console.error(`Pairing failed: ${res.reason}`);
-        process.exit(1);
-      }
-      console.log(`Approved ${res.externalUserId} on ${channel} with role ${res.role}`);
-    } else {
-      console.error('Usage: athena pairing <list|approve>');
-      process.exit(1);
-    }
-    await storage.close();
-    await mcpManager.closeAll();
-    process.exit(0);
-  }
 
   if (args.includes('telegram')) {
     await startGateway('telegram', mcpCount);

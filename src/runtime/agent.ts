@@ -4,6 +4,7 @@
 import { AgentConfig, Message, Part, RunOptions } from './types.js';
 import { policyForRole, isToolAllowedByPolicy } from '../security/principal.js';
 import { TaintTracker } from '../security/taintTracker.js';
+import { compactConversationHistory } from '../memory/contextCompaction.js';
 import { LLMProvider, createLLMProvider, LLMResponse } from '../providers/llmProvider.js';
 import { toolsRegistry } from '../tools/index.js';
 import { Tool } from '../tools/toolTypes.js';
@@ -828,11 +829,15 @@ export class Agent {
         }
       }
 
+      // 1c. Compact long conversation histories to stay within context budget (F2)
+      const compacted = await compactConversationHistory(history);
+      const effectiveHistory = compacted.messages;
+
       // 2. Assemble Context via Phase 2 ContextEngine (isolate non-owners from owner memory/workspace)
       const contextEngine = new ContextEngine();
       const assembled = await contextEngine.assemble({
         userPrompt,
-        history,
+        history: effectiveHistory,
         systemPrompt: this.config.systemPrompt,
         soul: this.soul,
         sessionId,

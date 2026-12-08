@@ -4,22 +4,22 @@
       "command": "npx",
       "args": [
         "-y",
-        "@modelcontextprotocol/server-filesystem",
-        "C:\\Users\\raghu\\Documents\\Athena"
+        "@modelcontextprotocol/server-filesystem@2.4.2",
+        "${workspaceRoot}"
       ]
     },
     "gmail": {
       "command": "npx",
       "args": [
         "-y",
-        "@gongrzhe/server-gmail-autoauth-mcp"
+        "@gongrzhe/server-gmail-autoauth-mcp@1.1.11"
       ]
     },
     "notion": {
       "command": "npx",
       "args": [
         "-y",
-        "mcp-remote",
+        "mcp-remote@0.18.0",
         "https://mcp.notion.com/sse"
       ]
     },
@@ -27,7 +27,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "mcp-excalidraw-server"
+        "mcp-excalidraw-server@2.2.0"
       ],
       "env": {
         "PORT": "3099",
@@ -39,14 +39,14 @@
       "command": "npx",
       "args": [
         "-y",
-        "@gongrzhe/server-calendar-autoauth-mcp"
+        "@gongrzhe/server-calendar-autoauth-mcp@1.0.2"
       ]
     },
     "github": {
       "command": "npx",
       "args": [
         "-y",
-        "@modelcontextprotocol/server-github"
+        "@modelcontextprotocol/server-github@2025.4.8"
       ],
       "env": {
         "GITHUB_PERSONAL_ACCESS_TOKEN": "${env:GITHUB_PERSONAL_ACCESS_TOKEN}"
@@ -57,7 +57,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "browser-ref-mcp"
+        "browser-ref-mcp@0.2.1"
       ]
     }
   }

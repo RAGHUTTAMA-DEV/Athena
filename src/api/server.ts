@@ -12,6 +12,11 @@ import { ArtifactService } from './services/artifactService.js';
 import { AttachmentService } from './services/attachmentService.js';
 import { authMiddleware, ApiKeyEntry } from './auth.js';
 import { athenaOpenApiSpec, renderSwaggerUiHtml } from './openApiSpec.js';
+import { logger } from '../observability/logger.js';
+import { metricsRegistry, httpRequestsTotal } from '../observability/metrics.js';
+import { DurableRunQueue } from './services/durableQueue.js';
+import { BudgetGuard } from '../runtime/budgetGuard.js';
+import { AuditLogger } from '../security/auditLogger.js';
 
 // Route registrations
 import { registerSessionsRoutes } from './routes/sessionsRoutes.js';
@@ -62,6 +67,7 @@ export interface ServerOptions {
 export interface AthenaExpressApp extends Express {
   sseManager: SSEManager;
   storage: InitializedStorage;
+  setReady?: (ready: boolean) => void;
   close: () => Promise<void>;
   httpServer?: http.Server;
 }
@@ -69,11 +75,31 @@ export interface AthenaExpressApp extends Express {
 export async function createAthenaServer(options: ServerOptions): Promise<AthenaExpressApp> {
   const app = express() as AthenaExpressApp;
 
-  // 1. Request ID & Header tracking middleware
+  // 1. Request ID & Structured Request Logging middleware (R6)
   app.use((req: Request, res: Response, next: NextFunction) => {
+    const start = Date.now();
     req.id = (req.headers['x-request-id'] as string) || `req_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
     res.setHeader('x-request-id', req.id);
+    res.on('finish', () => {
+      const latencyMs = Date.now() - start;
+      const routePath = (req as any).route?.path || req.path;
+      httpRequestsTotal.inc({ method: req.method, path: routePath, status: String(res.statusCode) });
+      logger.info({
+        requestId: req.id,
+        method: req.method,
+        path: req.path,
+        status: res.statusCode,
+        latencyMs,
+        apiKeyId: req.auth?.userId
+      }, 'http_request');
+    });
     next();
+  });
+
+  // 1.2 Prometheus /metrics endpoint (R6)
+  app.get('/metrics', async (_req: Request, res: Response) => {
+    res.setHeader('Content-Type', metricsRegistry.contentType);
+    res.send(await metricsRegistry.metrics());
   });
 
   // 1.5 Security Headers (helmet)
@@ -119,11 +145,11 @@ export async function createAthenaServer(options: ServerOptions): Promise<Athena
 
   const apiRateLimiter = rateLimit({
     windowMs: 60 * 1000,
-    max: options.rateLimitMax ?? 60,
+    max: options.rateLimitMax ?? parseInt(process.env.ATHENA_RATE_LIMIT_MAX || '300', 10),
     standardHeaders: true,
     legacyHeaders: false,
     keyGenerator,
-    skip: (req) => req.path.startsWith('/health'),
+    skip: (req) => req.path.startsWith('/health') || (req.method === 'GET' && req.path.endsWith('/events')),
     handler: (req, res) => {
       res.status(429).json({
         error: {
@@ -138,7 +164,7 @@ export async function createAthenaServer(options: ServerOptions): Promise<Athena
 
   const strictRateLimiter = rateLimit({
     windowMs: 60 * 1000,
-    max: options.strictRateLimitMax ?? 20,
+    max: options.strictRateLimitMax ?? parseInt(process.env.ATHENA_STRICT_RATE_LIMIT_MAX || '60', 10),
     standardHeaders: true,
     legacyHeaders: false,
     keyGenerator,
@@ -199,11 +225,21 @@ export async function createAthenaServer(options: ServerOptions): Promise<Athena
     };
   }
 
+  const backend = {
+    sqliteDb: options.storage.sqliteDb,
+    pgPool: options.storage.postgresDb?.getPool?.()
+  };
+  const durableQueue = (backend.sqliteDb || backend.pgPool) ? new DurableRunQueue(backend) : undefined;
+  const budgetGuard = new BudgetGuard(backend);
+  const auditLogger = new AuditLogger(backend);
+
   const dispatchService = new DispatchService(
     options.storage.stores.run,
     sseManager,
     runner,
-    approvalService
+    approvalService,
+    durableQueue,
+    budgetGuard
   );
   const hydrationService = new HydrationService(
     options.storage.stores.run,
@@ -216,7 +252,7 @@ export async function createAthenaServer(options: ServerOptions): Promise<Athena
   // 7. Register Modular Subsystem Routes
   registerSessionsRoutes(app, { dispatch: dispatchService, hydration: hydrationService, sse: sseManager, stores: options.storage.stores, storage: options.storage, agent: options.agent });
   registerRunsRoutes(app, { stores: options.storage.stores, sse: sseManager });
-  registerApprovalsRoutes(app, { approvalService, stores: options.storage.stores });
+  registerApprovalsRoutes(app, { approvalService, stores: options.storage.stores, storage: options.storage });
   registerArtifactsRoutes(app, { artifactService });
   registerGoalsRoutes(app, { stores: options.storage.stores, agent: options.agent });
   registerHarnessRoutes(app);
@@ -230,7 +266,7 @@ export async function createAthenaServer(options: ServerOptions): Promise<Athena
   registerReliabilityRoutes(app);
   registerToolsRoutes(app);
   registerIntelligenceRoutes(app, { stores: options.storage.stores });
-  registerSystemRoutes(app, { storage: options.storage });
+  const systemController = registerSystemRoutes(app, { storage: options.storage, auditLogger });
 
   let triggerAdapter: WorkflowTriggerAdapter | undefined;
   const workflowDb: any = options.storage.sqliteDb || (options.storage.postgresDb ? createPostgresWorkflowDbAdapter(options.storage.postgresDb) : null);
@@ -320,14 +356,18 @@ export async function createAthenaServer(options: ServerOptions): Promise<Athena
   app.sseManager = sseManager;
   app.storage = options.storage;
 
+  app.setReady = (ready: boolean) => systemController.setReady(ready);
+
   app.close = async () => {
+    systemController.setReady(false);
+    if (app.httpServer) {
+      await new Promise<void>((resolve) => app.httpServer?.close(() => resolve()));
+    }
+    await dispatchService.drain({ timeoutMs: 30_000 });
     if (triggerAdapter) {
       await triggerAdapter.stop();
     }
     sseManager.close();
-    if (app.httpServer) {
-      await new Promise<void>((resolve) => app.httpServer?.close(() => resolve()));
-    }
     await options.storage.close();
   };
 
