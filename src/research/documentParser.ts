@@ -1,9 +1,9 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { Worker } from 'node:worker_threads';
 import { PDFParse } from 'pdf-parse';
 import mammoth from 'mammoth';
-import * as XLSX from 'xlsx';
 import Papa from 'papaparse';
 import Tesseract from 'tesseract.js';
 import JSZip from 'jszip';
@@ -226,6 +226,15 @@ export function buildOutlineSummary(doc: {
   return lines.join('\n');
 }
 
+export class XlsxParseError extends Error {
+  public readonly code: string;
+  constructor(message: string, code = 'XLSX_PARSE_ERROR') {
+    super(message);
+    this.name = 'XlsxParseError';
+    this.code = code;
+  }
+}
+
 export class DocumentParser {
   private vision: GeminiVisionProvider;
 
@@ -255,26 +264,7 @@ export class DocumentParser {
       case 'docx':
         return this.parseDocx(buffer, context);
       case 'xlsx': {
-        const workbook = XLSX.read(buffer, { type: 'buffer' });
-        const sheets: string[] = [];
-        const indexEntries: DocumentIndexEntry[] = [];
-        for (const name of workbook.SheetNames) {
-          const csv = XLSX.utils.sheet_to_csv(workbook.Sheets[name]);
-          sheets.push(`## Sheet: ${name}\n${csv}`);
-          indexEntries.push({ title: `Sheet: ${name}`, level: 1, source: 'heading' });
-        }
-        return {
-          format,
-          text: normalizeWhitespace(sheets.join('\n\n')),
-          sheets: workbook.SheetNames,
-          indexEntries,
-          outlineSummary: buildOutlineSummary({
-            title: context.source ? path.basename(context.source) : undefined,
-            format,
-            indexEntries
-          }),
-          metadata: { sheetNames: workbook.SheetNames }
-        };
+        return this.parseXlsxInWorker(buffer, format, context);
       }
       case 'csv': {
         const csvText = buffer.toString('utf-8');
@@ -923,6 +913,83 @@ export class DocumentParser {
         await worker.terminate().catch(() => {});
       }
     }
+  }
+
+  private async parseXlsxInWorker(
+    buffer: Buffer,
+    format: DocumentFormat,
+    context: ParseDocumentOptions & { timeoutMs?: number; maxBytes?: number } = {}
+  ): Promise<ParsedDocument> {
+    const maxBytes = context.maxBytes ?? 25 * 1024 * 1024;
+    const timeoutMs = context.timeoutMs ?? 10_000;
+
+    if (!buffer || buffer.length === 0) {
+      throw new XlsxParseError('Empty XLSX buffer', 'XLSX_EMPTY');
+    }
+    if (buffer.length > maxBytes) {
+      throw new XlsxParseError(`XLSX file exceeds max size (${buffer.length} > ${maxBytes} bytes)`, 'XLSX_TOO_LARGE');
+    }
+
+    const workerUrl = new URL('./xlsxWorker.js', import.meta.url);
+    const result = await new Promise<{ sheetNames: string[]; sheets: string[]; indexEntries: DocumentIndexEntry[] }>((resolve, reject) => {
+      let settled = false;
+      const worker = new Worker(workerUrl, {
+        workerData: { buffer: new Uint8Array(buffer) },
+        resourceLimits: { maxOldGenerationSizeMb: 128 }
+      });
+
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          worker.terminate().catch(() => {});
+          reject(new XlsxParseError(`XLSX parsing timed out after ${timeoutMs}ms`, 'XLSX_TIMEOUT'));
+        }
+      }, timeoutMs);
+
+      worker.once('message', (msg: any) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (msg?.ok) {
+          resolve({
+            sheetNames: msg.sheetNames || [],
+            sheets: msg.sheets || [],
+            indexEntries: msg.indexEntries || []
+          });
+        } else {
+          reject(new XlsxParseError(msg?.error || 'Failed to parse XLSX workbook', 'XLSX_MALFORMED'));
+        }
+      });
+
+      worker.once('error', (err: any) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(new XlsxParseError(err?.message || 'XLSX worker error', 'XLSX_WORKER_ERROR'));
+      });
+
+      worker.once('exit', (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (code !== 0) {
+          reject(new XlsxParseError(`XLSX worker exited with code ${code}`, 'XLSX_WORKER_EXIT'));
+        }
+      });
+    });
+
+    return {
+      format,
+      text: normalizeWhitespace(result.sheets.join('\n\n')),
+      sheets: result.sheetNames,
+      indexEntries: result.indexEntries,
+      outlineSummary: buildOutlineSummary({
+        title: context.source ? path.basename(context.source) : undefined,
+        format,
+        indexEntries: result.indexEntries
+      }),
+      metadata: { sheetNames: result.sheetNames }
+    };
   }
 }
 

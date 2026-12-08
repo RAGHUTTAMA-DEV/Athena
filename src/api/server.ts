@@ -1,5 +1,7 @@
 import express, { Express, Request, Response, NextFunction } from 'express';
 import cors from 'cors';
+import helmet from 'helmet';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import * as http from 'http';
 import { InitializedStorage } from '../storage/storeFactory.js';
 import { SSEManager } from './events/sseManager.js';
@@ -8,7 +10,7 @@ import { HydrationService } from './services/hydrationService.js';
 import { ApprovalService } from './services/approvalService.js';
 import { ArtifactService } from './services/artifactService.js';
 import { AttachmentService } from './services/attachmentService.js';
-import { authMiddleware } from './auth.js';
+import { authMiddleware, ApiKeyEntry } from './auth.js';
 import { athenaOpenApiSpec, renderSwaggerUiHtml } from './openApiSpec.js';
 
 // Route registrations
@@ -50,6 +52,10 @@ export interface ServerOptions {
   host?: string;
   corsOrigin?: string | string[] | boolean;
   apiKey?: string;
+  apiKeys?: ApiKeyEntry[];
+  insecureDev?: boolean;
+  rateLimitMax?: number;
+  strictRateLimitMax?: number;
   logger?: boolean;
 }
 
@@ -70,16 +76,20 @@ export async function createAthenaServer(options: ServerOptions): Promise<Athena
     next();
   });
 
-  // 2. CORS middleware
+  // 1.5 Security Headers (helmet)
+  app.use(helmet({ contentSecurityPolicy: false }));
+
+  // 2. CORS middleware (explicit allowlist by default, never '*')
   app.use(cors({
-    origin: options.corsOrigin ?? true,
+    origin: options.corsOrigin ?? false,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'x-api-key', 'x-idempotency-key', 'x-workspace-id', 'last-event-id', 'x-signature']
   }));
 
-  // 3. Body parsers (50mb limit supports base64 PDF/DOCX/image attachment uploads)
-  app.use(express.json({ limit: '50mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+  // 3. Body parsers: 50mb ONLY on attachment upload route, 1mb default everywhere else
+  app.use('/api/v1/attachments/upload', express.json({ limit: '50mb' }));
+  app.use(express.json({ limit: '1mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
   // 4. OpenAPI 3.1 & Interactive Documentation (Swagger UI)
   app.get('/api/v1/openapi.json', (req: Request, res: Response) => {
@@ -92,7 +102,61 @@ export async function createAthenaServer(options: ServerOptions): Promise<Athena
   });
 
   // 5. Global Authentication & Workspace Scoping Middleware
-  app.use(authMiddleware(options.apiKey));
+  app.use(authMiddleware({
+    apiKey: options.apiKey,
+    apiKeys: options.apiKeys,
+    insecureDev: options.insecureDev
+  }));
+
+  // 5.5 Rate Limiting (per API key + IP)
+  const keyGenerator = (req: Request): string => {
+    const authHeader = req.headers.authorization;
+    const apiKeyHeader = req.headers['x-api-key'];
+    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : (typeof apiKeyHeader === 'string' ? apiKeyHeader : '');
+    const ipKey = ipKeyGenerator(req.ip || '127.0.0.1');
+    return `${token || 'anon'}:${ipKey}`;
+  };
+
+  const apiRateLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: options.rateLimitMax ?? 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator,
+    skip: (req) => req.path.startsWith('/health'),
+    handler: (req, res) => {
+      res.status(429).json({
+        error: {
+          code: 'RATE_LIMIT_EXCEEDED',
+          message: 'Too many requests, please try again later.',
+          requestId: req.id,
+          details: {}
+        }
+      });
+    }
+  });
+
+  const strictRateLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: options.strictRateLimitMax ?? 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator,
+    handler: (req, res) => {
+      res.status(429).json({
+        error: {
+          code: 'RATE_LIMIT_EXCEEDED',
+          message: 'Too many requests to this endpoint, please try again later.',
+          requestId: req.id,
+          details: {}
+        }
+      });
+    }
+  });
+
+  app.use('/api', apiRateLimiter);
+  app.use('/api/v1/sessions/:sessionId/messages', strictRateLimiter);
+  app.use('/api/v1/pairing', strictRateLimiter);
 
   // 6. Instantiate Core Platform Services
   const sseManager = new SSEManager();
@@ -116,7 +180,9 @@ export async function createAthenaServer(options: ServerOptions): Promise<Athena
       const events = new AgentEventEmitter();
       events.onAny((ev) => {
         if (options.storage.stores.event?.saveRunEvent && ev.type !== 'status_change' && ev.type !== 'completed') {
-          options.storage.stores.event.saveRunEvent(ev).catch(() => {});
+          options.storage.stores.event.saveRunEvent(ev).catch((err: any) => {
+            console.error('[RunEvent Error] saveRunEvent failed', { runId, err: err?.message || err });
+          });
         }
       });
       return options.agent.run(prepared.promptText, history, {
@@ -159,7 +225,7 @@ export async function createAthenaServer(options: ServerOptions): Promise<Athena
   registerResearchRoutes(app, { stores: options.storage.stores });
   registerMultiagentRoutes(app, { stores: options.storage.stores });
   registerLearningRoutes(app, { stores: options.storage.stores });
-  registerCommunicationRoutes(app, { stores: options.storage.stores });
+  registerCommunicationRoutes(app, { stores: options.storage.stores, storage: options.storage });
   registerProactiveRoutes(app, { stores: options.storage.stores });
   registerReliabilityRoutes(app);
   registerToolsRoutes(app);
@@ -215,16 +281,36 @@ export async function createAthenaServer(options: ServerOptions): Promise<Athena
     app.use('/api/v1/integrations', oauthRouter);
   }
 
-  // 8. Standardized Error Envelope Middleware
-  app.use((err: any, req: Request, res: Response, next: NextFunction) => {
-    const statusCode = err.statusCode || err.status || 500;
-    const errorCode = err.code || 'INTERNAL_SERVER_ERROR';
+  // 8. Standardized Error Envelope Middleware (never leak 5xx internals)
+  app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
+    const rawStatus = err?.statusCode || err?.status || 500;
+    const statusCode = typeof rawStatus === 'number' && rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500;
+    const isServerError = statusCode >= 500;
+
+    if (isServerError) {
+      console.error('[API Internal Error]', {
+        requestId: req.id,
+        method: req.method,
+        path: req.path,
+        statusCode,
+        err: err?.stack || err?.message || err
+      });
+    }
+
+    const errorCode = isServerError
+      ? 'INTERNAL_SERVER_ERROR'
+      : (err?.code || (statusCode === 413 ? 'PAYLOAD_TOO_LARGE' : 'BAD_REQUEST'));
+
+    const message = isServerError
+      ? 'An unexpected internal error occurred'
+      : (err?.expose !== false && err?.message ? err.message : 'Request failed');
+
     res.status(statusCode).json({
       error: {
         code: errorCode,
-        message: err.message || 'An unexpected internal error occurred',
+        message,
         requestId: req.id,
-        details: err.details || {}
+        details: isServerError ? {} : (err?.details || {})
       }
     });
   });

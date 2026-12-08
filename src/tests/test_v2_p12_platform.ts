@@ -49,9 +49,11 @@ async function runTests() {
   // TEST 3: Express Server Bootstrap & OpenAPI Documentation
   // -------------------------------------------------------------------------
   console.log('--- TEST 3: Express Server Bootstrap & OpenAPI Documentation ---');
+  const testApiKey = 'test_p12_api_key_0123456789abcdef0123456789abcdef';
   const app = await createAthenaServer({
     storage,
     corsOrigin: '*',
+    apiKey: testApiKey,
     logger: false
   });
 
@@ -67,6 +69,7 @@ async function runTests() {
       method: options.method || 'GET',
       headers: {
         'Content-Type': 'application/json',
+        'Authorization': `Bearer ${testApiKey}`,
         ...options.headers
       },
       body: options.body ? JSON.stringify(options.body) : undefined

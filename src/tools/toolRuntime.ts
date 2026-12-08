@@ -643,7 +643,9 @@ export class ToolExecutor {
       {
         isBackground: context?.isBackground,
         backendType: backend?.type,
-        sandboxed: backend?.type === 'sandbox'
+        sandboxed: backend?.type === 'sandbox',
+        principal: context?.principal,
+        toolPolicy: context?.toolPolicy
       }
     );
     if (!policyResult.allowed) {

@@ -60,10 +60,11 @@ export class SessionsController {
       const state = await this.services.hydration.getSessionState(req.params.sessionId);
       res.json(state);
     } catch (err: any) {
+      console.error('[SessionsController] getState failed', { requestId: req.id, err });
       res.status(500).json({
         error: {
           code: 'HYDRATION_FAILED',
-          message: err.message,
+          message: 'An unexpected internal error occurred',
           requestId: req.id,
           details: {}
         }

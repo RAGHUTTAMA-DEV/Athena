@@ -189,7 +189,8 @@ async function runTests(): Promise<void> {
 
     const gw = new ChannelGatewayManager(stores.communication, mockAgent, {
       ownerIds: ['owner_123', 'discord_owner', 'cli_user'],
-      ownerEmails: ['owner@example.com']
+      ownerEmails: ['owner@example.com'],
+      dmPolicy: 'open'
     });
 
     gw.registerAdapter(cli);

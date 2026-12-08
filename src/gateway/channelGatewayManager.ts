@@ -11,11 +11,49 @@ import { CommunicationStore } from '../storage/stores/types.js';
 import { Agent } from '../runtime/agent.js';
 import { PromptDefense } from '../security/promptDefense.js';
 import { CredentialManager } from '../security/credentialManager.js';
+import { Principal, policyForRole } from '../security/principal.js';
+import { PairingManager, PairingBackend } from './pairingManager.js';
+
+export type DmPolicy = 'pairing' | 'allowlist' | 'open';
 
 export interface ChannelGatewayConfig {
   ownerIds?: string[];
   ownerEmails?: string[];
   restrictStrangers?: boolean; // Defaults to true
+  dmPolicy?: DmPolicy;         // Defaults to 'pairing'
+  pairingBackend?: PairingBackend;
+  pairingManager?: PairingManager;
+}
+
+/**
+ * Extracts the canonical lowercase email address from a From/sender string.
+ * Never trusts display names like `"owner@gmail.com" <attacker@evil.com>`.
+ */
+export function extractEmailAddress(raw: string): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  const angleMatch = trimmed.match(/<([^<>\s]+@[^<>\s]+)>/);
+  const candidate = (angleMatch ? angleMatch[1] : trimmed).trim().toLowerCase();
+  if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(candidate)) {
+    return null;
+  }
+  return candidate;
+}
+
+/**
+ * Requires explicit DKIM, SPF, or DMARC pass in Authentication-Results
+ * before an inbound email can be trusted as owner.
+ */
+export function hasValidEmailAuth(rawPayload?: any): boolean {
+  if (!rawPayload) return false;
+  const rawHeader =
+    rawPayload?.headers?.['authentication-results'] ??
+    rawPayload?.headers?.['Authentication-Results'] ??
+    rawPayload?.authenticationResults;
+  if (!rawHeader) return false;
+  const text = Array.isArray(rawHeader) ? rawHeader.join(' ') : String(rawHeader);
+  const lower = text.toLowerCase();
+  return /\b(dkim=pass|spf=pass|dmarc=pass)\b/.test(lower);
 }
 
 export const PRIVILEGED_PATTERNS = [
@@ -30,14 +68,21 @@ export class ChannelGatewayManager {
   private store: CommunicationStore;
   private agent?: Agent;
   private config: ChannelGatewayConfig;
+  private pairingManager: PairingManager;
 
   constructor(store: CommunicationStore, agent?: Agent, config: ChannelGatewayConfig = {}) {
     this.store = store;
     this.agent = agent;
     this.config = {
       restrictStrangers: true,
+      dmPolicy: 'pairing',
       ...config
     };
+    this.pairingManager = config.pairingManager || new PairingManager(config.pairingBackend);
+  }
+
+  getPairingManager(): PairingManager {
+    return this.pairingManager;
   }
 
   setAgent(agent: Agent): void {
@@ -75,8 +120,13 @@ export class ChannelGatewayManager {
   /**
    * Determine sender role: owner vs collaborator vs stranger.
    */
-  resolveSenderRole(channelType: ChannelType, externalUserId: string, designatedRole?: ParticipantRole): ParticipantRole {
-    if (designatedRole) return designatedRole;
+  resolveSenderRole(
+    channelType: ChannelType,
+    externalUserId: string,
+    designatedRole?: ParticipantRole,
+    rawPayload?: any
+  ): ParticipantRole {
+    if (designatedRole && designatedRole !== 'stranger') return designatedRole;
 
     const owners = this.config.ownerIds || [];
     const ownerEmails = this.config.ownerEmails || [];
@@ -86,11 +136,18 @@ export class ChannelGatewayManager {
     }
 
     if (channelType === 'email') {
-      const isEmailOwner = ownerEmails.some(e => externalUserId.toLowerCase().includes(e.toLowerCase()));
-      if (isEmailOwner) return 'owner';
+      const parsed = extractEmailAddress(externalUserId);
+      if (
+        parsed &&
+        hasValidEmailAuth(rawPayload) &&
+        ownerEmails.some((e) => parsed === e.trim().toLowerCase())
+      ) {
+        return 'owner';
+      }
+      return 'stranger';
     }
 
-    return 'stranger';
+    return designatedRole || 'stranger';
   }
 
   /**
@@ -131,8 +188,14 @@ export class ChannelGatewayManager {
       });
     }
 
-    // 3. Ensure participant recorded with authoritative role
-    const role = this.resolveSenderRole(msg.channelType, msg.sender.externalUserId, msg.sender.role);
+    // 3. Ensure participant recorded with authoritative role (including allowlist)
+    let role = this.resolveSenderRole(msg.channelType, msg.sender.externalUserId, msg.sender.role, msg.rawPayload);
+    if (role === 'stranger') {
+      const allowlisted = await this.pairingManager.getAllowlistedRole(msg.channelType, msg.sender.externalUserId);
+      if (allowlisted) {
+        role = allowlisted;
+      }
+    }
     let participant = await this.store.getParticipantByExternal(conversation.id, msg.sender.externalUserId);
     if (!participant) {
       participant = await this.store.saveParticipant({
@@ -176,8 +239,52 @@ export class ChannelGatewayManager {
       timestamp
     });
 
-    // 5. Privilege Separation Guard (Spec Section 26, 27, 58, 66)
-    // Strangers cannot trigger privileged or destructive system actions
+    // 4.5 DM Policy Gate (S3): pairing / allowlist / open
+    const dmPolicy = this.config.dmPolicy || 'pairing';
+    if (role === 'stranger' && dmPolicy !== 'open') {
+      if (dmPolicy === 'pairing') {
+        const pairing = await this.pairingManager.createOrGetPendingCode(msg.channelType, msg.sender.externalUserId);
+        if (!pairing.rateLimited && pairing.code) {
+          const pairingText = `🔐 Pairing required. Your code is: ${pairing.code} (expires in 1 hour). Ask the owner to approve with: athena pairing approve ${msg.channelType} ${pairing.code}`;
+          await this.store.saveMessage({
+            id: `out_pair_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+            channelId: msg.channelId,
+            conversationId: conversation.id,
+            direction: 'outbound',
+            recipientId: participant.id,
+            content: pairingText,
+            status: 'blocked_policy',
+            replyToId: msg.id,
+            metadata: { pairingRequired: true },
+            timestamp: Date.now()
+          });
+          const adapter = this.adapters.get(msg.channelType);
+          if (adapter) {
+            await adapter.send({
+              channelId: msg.channelId,
+              channelType: msg.channelType,
+              conversationId: conversation.id,
+              recipientId: participant.externalUserId,
+              externalThreadId: msg.externalThreadId,
+              content: pairingText,
+              replyToId: msg.id
+            });
+          }
+        }
+        return {
+          success: false,
+          policyBlocked: true,
+          error: pairing.rateLimited ? 'Pairing required (rate limited)' : 'Pairing required'
+        };
+      }
+      return {
+        success: false,
+        policyBlocked: true,
+        error: 'Sender is not on the allowlist'
+      };
+    }
+
+    // 5. Privilege Separation Tripwire (logging + fast-fail for open DMs; real enforcement is in PolicyEngine/ToolExecutor)
     if (role === 'stranger' && this.config.restrictStrangers) {
       const isPrivilegedAttempt = PRIVILEGED_PATTERNS.some(p => p.test(msg.content));
       if (isPrivilegedAttempt) {
@@ -217,12 +324,22 @@ export class ChannelGatewayManager {
       }
     }
 
-    // 6. Execute Agent Core Reasoning Loop
+    // 6. Execute Agent Core Reasoning Loop with Principal & ToolPolicy (S2)
     let responseText = '';
     if (this.agent) {
       try {
         const sessionId = conversation.activeSessionId || `${msg.channelType}_${msg.externalThreadId}`;
-        const runRes = await this.agent.run(effectiveContent, [], { sessionId });
+        const principal: Principal =
+          role === 'owner'
+            ? { role: 'owner', id: msg.sender.externalUserId }
+            : role === 'collaborator'
+              ? { role: 'collaborator', id: msg.sender.externalUserId }
+              : { role: 'stranger', id: msg.sender.externalUserId, channel: msg.channelType };
+        const runRes = await this.agent.run(effectiveContent, [], {
+          sessionId,
+          principal,
+          toolPolicy: policyForRole(role)
+        });
         responseText = (runRes as any)?.output || (runRes as any)?.result || String(runRes || '');
       } catch (err: any) {
         responseText = `An error occurred while processing your request: ${err.message}`;

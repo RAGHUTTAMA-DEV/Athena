@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import { PermissionModel, ToolPermissionRule } from '../identity/identityTypes.js';
 import { isEmptyPermissionModel } from '../identity/identity.js';
 import { ObfuscationDetector } from './obfuscationDetector.js';
+import { Principal, ToolPolicy, isToolAllowedByPolicy } from './principal.js';
 
 export type PolicyAction = 'allow' | 'deny' | 'require_confirmation';
 export type PolicySeverity = 'low' | 'medium' | 'high' | 'critical';
@@ -291,8 +292,33 @@ export class PolicyEngine {
     toolName: string,
     args: any,
     toolPermissions?: string[],
-    options?: { isBackground?: boolean; backendType?: 'local' | 'sandbox'; sandboxed?: boolean }
+    options?: {
+      isBackground?: boolean;
+      backendType?: 'local' | 'sandbox';
+      sandboxed?: boolean;
+      principal?: Principal;
+      toolPolicy?: ToolPolicy;
+    }
   ): PolicyCheckResult {
+    // 0. Principal-aware policy gate (highest precedence: principal deny > user deny > agent deny > allows)
+    if (options?.toolPolicy && !isToolAllowedByPolicy(toolName, options.toolPolicy)) {
+      return {
+        allowed: false,
+        action: 'deny',
+        reason: `Tool "${toolName}" is denied for principal role "${options.principal?.role || 'restricted'}".`,
+        severity: 'high',
+        ruleId: 'PRINCIPAL_POLICY_DENIED'
+      };
+    }
+    if (!options?.toolPolicy && options?.principal && options.principal.role === 'stranger') {
+      return {
+        allowed: false,
+        action: 'deny',
+        reason: `Tool "${toolName}" is denied: stranger principal has zero tool permissions.`,
+        severity: 'high',
+        ruleId: 'PRINCIPAL_STRANGER_DENIED'
+      };
+    }
     if (options?.isBackground) {
       const unsafeBackgroundTools = ['executeCommand', 'writeFile', 'replaceFileContent', 'deleteFile'];
       const isSandboxed = options?.backendType === 'sandbox' || options?.sandboxed === true;

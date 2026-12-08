@@ -40,7 +40,20 @@ export class ResearchController {
 
   listDocuments = async (req: Request, res: Response): Promise<void> => {
     try {
-      const wsId = req.query.workspaceId ? parseInt(String(req.query.workspaceId), 10) : undefined;
+      const allowed = req.auth?.allowedWorkspaces;
+      let wsId: number | undefined = req.auth?.workspaceId;
+      if (req.query.workspaceId !== undefined && req.query.workspaceId !== '') {
+        const parsed = Number(req.query.workspaceId);
+        if (!Number.isInteger(parsed) || parsed <= 0) {
+          res.status(400).json({ error: { code: 'INVALID_WORKSPACE_ID', message: 'workspaceId must be a positive integer', requestId: req.id } });
+          return;
+        }
+        if (allowed && !allowed.includes(parsed)) {
+          res.status(403).json({ error: { code: 'WORKSPACE_ACCESS_DENIED', message: `Access denied to workspace ${parsed}`, requestId: req.id } });
+          return;
+        }
+        wsId = parsed;
+      }
       const sessionIdFilter = req.query.sessionId ? String(req.query.sessionId) : undefined;
       let docs = await this.stores.researchDocument.list({
         workspaceId: wsId,
@@ -56,8 +69,9 @@ export class ResearchController {
       }
       res.json({ documents: docs, count: docs.length });
     } catch (err: any) {
+      console.error('[ResearchController] listDocuments failed', { requestId: req.id, err });
       res.status(500).json({
-        error: { code: 'DOCUMENTS_FETCH_FAILED', message: err.message, requestId: req.id }
+        error: { code: 'DOCUMENTS_FETCH_FAILED', message: 'An unexpected internal error occurred', requestId: req.id }
       });
     }
   };

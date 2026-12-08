@@ -62,6 +62,7 @@ export interface Tool {
 import { CancellationToken } from './cancellation.js';
 import { RunBudget } from './runState.js';
 import { AgentEventEmitter } from './events.js';
+import { Principal, ToolPolicy } from '../security/principal.js';
 
 export interface ToolContext {
   confirm?: (toolName: string, args: any) => Promise<boolean>;
@@ -84,6 +85,8 @@ export interface ToolContext {
   nvidiaApiKey?: string;
   nvidiaBaseUrl?: string;
   agent?: any;
+  principal?: Principal;
+  toolPolicy?: ToolPolicy;
 }
 
 export interface RunOptions {
@@ -103,6 +106,8 @@ export interface RunOptions {
   forcedTools?: string[];
   persistedUserPrompt?: string;
   toolIntent?: string;
+  principal?: Principal;
+  toolPolicy?: ToolPolicy;
 }
 
 export type ProviderType = 'gemini' | 'nvidia' | 'ollama';

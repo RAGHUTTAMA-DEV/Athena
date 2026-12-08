@@ -2,7 +2,7 @@ import assert from 'assert';
 import * as fs from 'fs';
 import * as path from 'path';
 import JSZip from 'jszip';
-import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 
 import { openDatabase } from '../storage/database.js';
 import { createSqliteStores } from '../storage/stores/sqlite/index.js';
@@ -244,9 +244,10 @@ async function runTests() {
 
   // 3c: XLSX
   const xlsxPath = path.join(TEST_DIR, 'sample.xlsx');
-  const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([['Element', 'MeltingPoint'], ['Silver', 961.8]]), 'Metals');
-  XLSX.writeFile(workbook, xlsxPath);
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet('Metals');
+  sheet.addRows([['Element', 'MeltingPoint'], ['Silver', 961.8]]);
+  await workbook.xlsx.writeFile(xlsxPath);
   const parsedXlsx = await parser.parseFile(xlsxPath);
   assert.strictEqual(parsedXlsx.format, 'xlsx');
   assert.ok(parsedXlsx.sheets && parsedXlsx.sheets.includes('Metals'));

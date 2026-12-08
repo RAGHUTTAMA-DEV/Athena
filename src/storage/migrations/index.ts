@@ -1017,6 +1017,35 @@ const migrationV2P13Workflows: Migration = {
   }
 };
 
+const migrationV2P13aPairing: Migration = {
+  version: 14,
+  name: 'v2_p13a_pairing',
+  up: async (db: Database) => {
+    await tryExec(db, `
+      CREATE TABLE IF NOT EXISTS pairing_requests (
+        id TEXT PRIMARY KEY,
+        channel TEXT NOT NULL,
+        external_user_id TEXT NOT NULL,
+        code_hash TEXT NOT NULL,
+        status TEXT NOT NULL,
+        last_notified_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_pairing_channel_user ON pairing_requests(channel, external_user_id);
+      CREATE INDEX IF NOT EXISTS idx_pairing_status ON pairing_requests(status);
+
+      CREATE TABLE IF NOT EXISTS channel_allowlist (
+        channel TEXT NOT NULL,
+        external_user_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        approved_at INTEGER NOT NULL,
+        PRIMARY KEY (channel, external_user_id)
+      );
+    `);
+  }
+};
+
 export const MIGRATIONS: Migration[] = [
   migrationV1Baseline,
   migrationV2P1AgentFoundation,
@@ -1030,7 +1059,8 @@ export const MIGRATIONS: Migration[] = [
   migrationV2P8Communication,
   migrationV2P9MultimodalVoice,
   migrationV2P11Reliability,
-  migrationV2P13Workflows
+  migrationV2P13Workflows,
+  migrationV2P13aPairing
 ];
 
 

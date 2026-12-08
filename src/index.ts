@@ -582,6 +582,47 @@ async function main() {
 
   const args = process.argv.map(arg => arg.toLowerCase());
 
+  if (process.argv[2]?.toLowerCase() === 'pairing') {
+    const { createStorage } = await import('./storage/storeFactory.js');
+    const { PairingManager } = await import('./gateway/pairingManager.js');
+    const storage = await createStorage();
+    const pm = new PairingManager({ sqliteDb: storage.sqliteDb, pgPool: storage.postgresDb?.getPool?.() });
+    const sub = process.argv[3]?.toLowerCase();
+    if (sub === 'list') {
+      const pending = await pm.listPending();
+      if (pending.length === 0) {
+        console.log('No pending pairing requests.');
+      } else {
+        console.table(pending.map((r) => ({
+          id: r.id,
+          channel: r.channel,
+          externalUserId: r.externalUserId,
+          expiresAt: new Date(r.expiresAt).toISOString()
+        })));
+      }
+    } else if (sub === 'approve') {
+      const channel = process.argv[4];
+      const code = process.argv[5];
+      const role = (process.argv[6] as any) || 'collaborator';
+      if (!channel || !code) {
+        console.error('Usage: athena pairing approve <channel> <code> [collaborator|owner]');
+        process.exit(1);
+      }
+      const res = await pm.approve(channel, code, role);
+      if (!res.ok) {
+        console.error(`Pairing failed: ${res.reason}`);
+        process.exit(1);
+      }
+      console.log(`Approved ${res.externalUserId} on ${channel} with role ${res.role}`);
+    } else {
+      console.error('Usage: athena pairing <list|approve>');
+      process.exit(1);
+    }
+    await storage.close();
+    await mcpManager.closeAll();
+    process.exit(0);
+  }
+
   if (args.includes('telegram')) {
     await startGateway('telegram', mcpCount);
   } else {

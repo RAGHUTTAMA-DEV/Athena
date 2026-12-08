@@ -2,6 +2,7 @@
       import './dnsFix.js';
 
 import { AgentConfig, Message, Part, RunOptions } from './types.js';
+import { policyForRole, isToolAllowedByPolicy } from '../security/principal.js';
 import { LLMProvider, createLLMProvider, LLMResponse } from '../providers/llmProvider.js';
 import { toolsRegistry } from '../tools/index.js';
 import { Tool } from '../tools/toolTypes.js';
@@ -792,10 +793,14 @@ export class Agent {
         }
       }
 
+      const effectiveToolPolicy = options.toolPolicy ?? (options.principal ? policyForRole(options.principal.role) : undefined);
+      const isNonOwner = Boolean(options.principal && options.principal.role !== 'owner');
+
       // 1b. Cross-session / prior-day archive (session history alone is last-N of this session)
+      // Non-owner principals cannot access owner cross-session episodic archives
       let episodicArchive = '';
       let archiveHits = 0;
-      if (this.memory && isRecallQuery(userPrompt)) {
+      if (!isNonOwner && this.memory && isRecallQuery(userPrompt)) {
         try {
           const archive = await buildEpisodicArchive(this.memory, sessionId, userPrompt);
           episodicArchive = archive.text;
@@ -805,7 +810,7 @@ export class Agent {
         }
       }
 
-      // 2. Assemble Context via Phase 2 ContextEngine
+      // 2. Assemble Context via Phase 2 ContextEngine (isolate non-owners from owner memory/workspace)
       const contextEngine = new ContextEngine();
       const assembled = await contextEngine.assemble({
         userPrompt,
@@ -813,11 +818,11 @@ export class Agent {
         systemPrompt: this.config.systemPrompt,
         soul: this.soul,
         sessionId,
-        memory: this.memory,
-        procedural: this.procedural,
-        workspaceDir: this.activeWorkspace ? this.activeWorkspace.rootPath : undefined,
-        workspaceId: this.agentProfile && this.agentProfile.workspaceId !== null ? this.agentProfile.workspaceId : undefined,
-        agentId: this.agentProfile ? this.agentProfile.id : undefined
+        memory: isNonOwner ? undefined : this.memory,
+        procedural: isNonOwner ? undefined : this.procedural,
+        workspaceDir: isNonOwner ? undefined : (this.activeWorkspace ? this.activeWorkspace.rootPath : undefined),
+        workspaceId: isNonOwner ? undefined : (this.agentProfile && this.agentProfile.workspaceId !== null ? this.agentProfile.workspaceId : undefined),
+        agentId: isNonOwner ? undefined : (this.agentProfile ? this.agentProfile.id : undefined)
       });
 
       let systemInstruction = assembled.systemInstruction;
@@ -874,20 +879,22 @@ export class Agent {
       });
 
       const allAllowedTools = Array.from(toolsRegistry.values())
-        .filter(tool => !this.config.allowedTools || this.config.allowedTools.includes(tool.definition.name));
+        .filter(tool => (!this.config.allowedTools || this.config.allowedTools.includes(tool.definition.name)) && isToolAllowedByPolicy(tool.definition.name, effectiveToolPolicy));
       const recentContext = history.slice(-4)
         .map(m => m.parts?.map((p: any) => p.text || '').join(' ') || '')
         .join(' ');
-      let activeTools = ToolSelector.selectRelevantTools(
-        options?.toolIntent || userPrompt,
-        allAllowedTools,
-        recentContext,
-        {
-          policyEngine: this.getPolicyEngine(),
-          isBackground: options?.isBackground,
-          forcedTools: options?.forcedTools
-        }
-      );
+      let activeTools = allAllowedTools.length === 0
+        ? []
+        : ToolSelector.selectRelevantTools(
+            options?.toolIntent || userPrompt,
+            allAllowedTools,
+            recentContext,
+            {
+              policyEngine: this.getPolicyEngine(),
+              isBackground: options?.isBackground,
+              forcedTools: options?.forcedTools
+            }
+          );
       let functionDeclarations = activeTools.map(tool => cleanGeminiSchema(tool.definition, true));
 
       const activateTools = (newTools: Tool[]) => {
@@ -1241,7 +1248,9 @@ export class Agent {
                   }
                 }
               }
-              const isAllowed = !this.config.allowedTools || this.config.allowedTools.includes(canonicalName);
+              const isAllowed =
+                (!this.config.allowedTools || this.config.allowedTools.includes(canonicalName)) &&
+                isToolAllowedByPolicy(canonicalName, effectiveToolPolicy);
               const tool = isAllowed ? toolsRegistry.get(canonicalName) : null;
               if (tool && !activeTools.some(t => t.definition.name === tool.definition.name)) {
                 activateTools([tool]);
@@ -1358,7 +1367,9 @@ export class Agent {
                   nvidiaApiKey: this.config.nvidiaApiKey,
                   nvidiaBaseUrl: this.config.nvidiaBaseUrl,
                   agent: this,
-                  activateTools
+                  activateTools,
+                  principal: options.principal,
+                  toolPolicy: effectiveToolPolicy
                 };
 
                 const toolStartTime = Date.now();

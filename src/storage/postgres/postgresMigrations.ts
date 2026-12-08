@@ -632,5 +632,33 @@ export const POSTGRES_MIGRATIONS: PostgresMigration[] = [
         );
       `);
     }
+  },
+  {
+    version: 13,
+    name: 'v2_p13a_pairing',
+    up: async (client) => {
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS pairing_requests (
+          id TEXT PRIMARY KEY,
+          channel TEXT NOT NULL,
+          external_user_id TEXT NOT NULL,
+          code_hash TEXT NOT NULL,
+          status TEXT NOT NULL,
+          last_notified_at BIGINT NOT NULL,
+          created_at BIGINT NOT NULL,
+          expires_at BIGINT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_pairing_channel_user ON pairing_requests(channel, external_user_id);
+        CREATE INDEX IF NOT EXISTS idx_pairing_status ON pairing_requests(status);
+
+        CREATE TABLE IF NOT EXISTS channel_allowlist (
+          channel TEXT NOT NULL,
+          external_user_id TEXT NOT NULL,
+          role TEXT NOT NULL,
+          approved_at BIGINT NOT NULL,
+          PRIMARY KEY (channel, external_user_id)
+        );
+      `);
+    }
   }
 ];

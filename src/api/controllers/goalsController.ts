@@ -1,14 +1,19 @@
 import { Request, Response } from 'express';
 import { Planner } from '../../autonomy/orchestration.js';
+import { resolveAuthorizedWorkspace } from '../middleware/validateBody.js';
 
 export class GoalsController {
   constructor(private stores: any, private agent?: any) {}
 
   listGoals = async (req: Request, res: Response): Promise<void> => {
     try {
-      const wsId = req.query.workspaceId ? parseInt(String(req.query.workspaceId), 10) : undefined;
+      const ws = resolveAuthorizedWorkspace(req, req.query.workspaceId);
+      if (!ws.ok) {
+        res.status(ws.status).json({ error: { code: ws.code, message: ws.message, requestId: req.id } });
+        return;
+      }
       const goals = await this.stores.goal.list({
-        workspaceId: wsId,
+        workspaceId: ws.workspaceId,
         status: req.query.status,
         limit: req.query.limit ? parseInt(String(req.query.limit), 10) : undefined
       });
@@ -27,8 +32,9 @@ export class GoalsController {
 
       res.json({ goals: enriched, count: enriched.length });
     } catch (err: any) {
+      console.error('[GoalsController] listGoals failed', { requestId: req.id, err });
       res.status(500).json({
-        error: { code: 'GOALS_FETCH_FAILED', message: err.message, requestId: req.id }
+        error: { code: 'GOALS_FETCH_FAILED', message: 'An unexpected internal error occurred', requestId: req.id }
       });
     }
   };
@@ -58,8 +64,9 @@ export class GoalsController {
       });
       res.status(201).json({ ...goal, tasks: [] });
     } catch (err: any) {
+      console.error('[GoalsController] createGoal failed', { requestId: req.id, err });
       res.status(500).json({
-        error: { code: 'GOAL_CREATE_FAILED', message: err.message, requestId: req.id }
+        error: { code: 'GOAL_CREATE_FAILED', message: 'An unexpected internal error occurred', requestId: req.id }
       });
     }
   };

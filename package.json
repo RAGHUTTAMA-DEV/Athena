@@ -44,6 +44,7 @@
     "test:v2p10": "tsc && node dist/tests/test_v2_p10_intelligence.js",
     "test:v2p11": "tsc && node dist/tests/test_v2_p11_reliability.js",
     "test:v2p12": "tsc && node dist/tests/test_v2_p12_platform.js",
+    "test:v2p13": "tsc && node dist/tests/test_v2_p13.js",
     "test:workflows": "tsc && node dist/tests/test_workflows_core.js",
     "test:workflows:sprint2": "tsc && node dist/tests/test_workflows_sprint2.js",
     "test:workflows:sprint3": "tsc && node dist/tests/test_workflows_sprint3.js",
@@ -65,8 +66,6 @@
     "typescript": "^7.0.2"
   },
   "dependencies": {
-    "cors": "^2.8.5",
-    "express": "^5.2.1",
     "@gongrzhe/server-gmail-autoauth-mcp": "^1.1.11",
     "@google/genai": "^2.15.0",
     "@huggingface/transformers": "^4.3.1",
@@ -74,7 +73,12 @@
     "@langfuse/tracing": "^5.10.0",
     "@modelcontextprotocol/sdk": "^1.30.0",
     "@opentelemetry/sdk-node": "^0.221.0",
+    "cors": "^2.8.5",
     "dotenv": "^17.4.2",
+    "exceljs": "^4.4.0",
+    "express": "^5.2.1",
+    "express-rate-limit": "^8.7.5",
+    "helmet": "^8.3.0",
     "jszip": "^3.10.2",
     "langfuse": "^3.38.20",
     "mammoth": "^1.13.0",
@@ -87,7 +91,7 @@
     "sqlite3": "^6.0.1",
     "telegraf": "^4.16.3",
     "tesseract.js": "^7.0.0",
-    "xlsx": "^0.18.5"
+    "zod": "^3.25.76"
   },
   "keywords": [],
   "author": "",
