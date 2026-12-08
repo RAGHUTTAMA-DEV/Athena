@@ -4,6 +4,7 @@
 import { AgentConfig, Message, Part, RunOptions } from './types.js';
 import { LLMProvider, createLLMProvider, LLMResponse } from '../providers/llmProvider.js';
 import { toolsRegistry } from '../tools/index.js';
+import { Tool } from '../tools/toolTypes.js';
 import { EpisodicMemory } from '../memory/memory.js';
 import { MultiModalEngine } from '../multimodal/index.js';
 import { ModelRouter } from '../intelligence/modelRouter.js';
@@ -877,7 +878,7 @@ export class Agent {
       const recentContext = history.slice(-4)
         .map(m => m.parts?.map((p: any) => p.text || '').join(' ') || '')
         .join(' ');
-      const activeTools = ToolSelector.selectRelevantTools(
+      let activeTools = ToolSelector.selectRelevantTools(
         options?.toolIntent || userPrompt,
         allAllowedTools,
         recentContext,
@@ -887,7 +888,24 @@ export class Agent {
           forcedTools: options?.forcedTools
         }
       );
-      const functionDeclarations = activeTools.map(tool => cleanGeminiSchema(tool.definition, true));
+      let functionDeclarations = activeTools.map(tool => cleanGeminiSchema(tool.definition, true));
+
+      const activateTools = (newTools: Tool[]) => {
+        let changed = false;
+        for (const t of newTools) {
+          if (!activeTools.some(at => at.definition.name === t.definition.name)) {
+            activeTools.push(t);
+            changed = true;
+          }
+        }
+        if (changed) {
+          functionDeclarations = activeTools.map(tool => cleanGeminiSchema(tool.definition, true));
+          safeOnUpdate({
+            type: 'thought',
+            message: `[Dynamic Tool Activation] Activated ${newTools.length} tool(s): ${newTools.map(t => t.definition.name).join(', ')}`
+          });
+        }
+      };
 
       // Adaptive Orchestration: classify task complexity and initialize plan if complex
       const classification = TaskClassifier.classify(userPrompt);
@@ -1225,6 +1243,9 @@ export class Agent {
               }
               const isAllowed = !this.config.allowedTools || this.config.allowedTools.includes(canonicalName);
               const tool = isAllowed ? toolsRegistry.get(canonicalName) : null;
+              if (tool && !activeTools.some(t => t.definition.name === tool.definition.name)) {
+                activateTools([tool]);
+              }
               if (!tool) {
                 const errMsg = !isAllowed
                   ? `Tool "${call.name}" is not permitted for this agent run.`
@@ -1336,7 +1357,8 @@ export class Agent {
                   modelName: this.config.modelName,
                   nvidiaApiKey: this.config.nvidiaApiKey,
                   nvidiaBaseUrl: this.config.nvidiaBaseUrl,
-                  agent: this
+                  agent: this,
+                  activateTools
                 };
 
                 const toolStartTime = Date.now();
@@ -1357,6 +1379,16 @@ export class Agent {
                   }
                 );
                 const toolDuration = Date.now() - toolStartTime;
+
+                if (call.name === 'searchTools' && (toolResult as any).result?.tools) {
+                  const discoveredNames = ((toolResult as any).result.tools as any[]).map(t => t.name);
+                  const discoveredTools = discoveredNames
+                    .map(name => toolsRegistry.get(name))
+                    .filter((t): t is Tool => !!t);
+                  if (discoveredTools.length > 0) {
+                    activateTools(discoveredTools);
+                  }
+                }
 
                 runState!.idempotencyKeys.push(idempotencyKey);
                 runState!.usage.toolCallsCount++;

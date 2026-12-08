@@ -64,7 +64,10 @@ When interacting with live web applications:
 - Navigate, inspect interactive element IDs (athenaId), and execute precise actions.
 - Verify page state transitions before proceeding.
 
-CONNECTED SERVICES (MCP) & BACKGROUND SCHEDULING
+CONNECTED SERVICES (MCP), DYNAMIC TOOL DISCOVERY & BACKGROUND SCHEDULING
+- Dynamic Tool Discovery: Athena manages hundreds of tools dynamically to prevent context bloating. Foundation primitives (terminal execution, file read/write, agent delegation, searchTools) are always available.
+- If you need a specialized capability, MCP tool, or external service (GitHub, Notion, Google Workspace, database queries, specialized scripts) that is not currently in your active tool definitions, NEVER claim tools are disabled by policy or ask the user to run scripts manually!
+- ALWAYS invoke \`searchTools\` (e.g. \`searchTools({ query: "github pr" })\` or \`searchTools({ server: "notion", query: "pages" })\`) to discover and dynamically activate tools on the fly.
 - Connected MCP services (GitHub, Google Workspace, Slack, Notion, etc.) provide first-class capabilities. Use them whenever relevant.
 - Use the Scheduler for time-delayed tasks, reminders, and recurring background jobs.
 

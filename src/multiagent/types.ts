@@ -1,5 +1,5 @@
-import { PermissionModel } from '../identity/identityTypes.js';
-import {
+import type { PermissionModel } from '../identity/identityTypes.js';
+import type {
   AgentMessage,
   AgentMessageType,
   AgentMessageStatus,
@@ -8,7 +8,7 @@ import {
   AgentTeamStore
 } from '../storage/stores/types.js';
 
-export {
+export type {
   AgentMessage,
   AgentMessageType,
   AgentMessageStatus,

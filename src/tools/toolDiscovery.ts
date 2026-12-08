@@ -133,24 +133,32 @@ export class ToolDiscoveryPipeline {
       }
     }
 
-    // Stage 3b: MCP Server Coherence
-    // MCP servers provide a cohesive suite of tools. If any tool from an MCP server
-    // is selected or matched, include all sibling tools from that server so the LLM
-    // has complete operational capability without missing essential verbs.
-    const activeMcpServers = new Set<string>();
+    // Stage 3b: Throttled MCP Server & Domain Coherence
+    // MCP servers provide specialized suites of tools. To prevent tool bloating and
+    // context window exhaustion, throttle automatic inclusion to at most 3 tools per server.
+    // Additional tools are dynamically discovered via searchTools({ server: "..." }).
+    const MAX_MCP_TOOLS_PER_SERVER = 3;
+    const mcpServerCounts = new Map<string, number>();
+
+    // Count tools already selected from each MCP server
     for (const tool of rankedTools) {
       const server = tool.manifest?.mcpServer || tool.definition.mcpServer || (tool.manifest?.tags?.find(t => t.startsWith('mcp:'))?.replace('mcp:', ''));
       if (server) {
-        activeMcpServers.add(server);
+        mcpServerCounts.set(server, (mcpServerCounts.get(server) || 0) + 1);
       }
     }
 
-    if (activeMcpServers.size > 0) {
+    // Include up to MAX_MCP_TOOLS_PER_SERVER per active MCP server
+    if (mcpServerCounts.size > 0) {
       for (const t of registry.getAll()) {
         const server = t.manifest?.mcpServer || t.definition.mcpServer || (t.manifest?.tags?.find(tag => tag.startsWith('mcp:'))?.replace('mcp:', ''));
-        if (server && activeMcpServers.has(server) && !seenNames.has(t.definition.name)) {
-          rankedTools.push(t);
-          seenNames.add(t.definition.name);
+        if (server && mcpServerCounts.has(server) && !seenNames.has(t.definition.name)) {
+          const currentCount = mcpServerCounts.get(server) || 0;
+          if (currentCount < MAX_MCP_TOOLS_PER_SERVER) {
+            rankedTools.push(t);
+            seenNames.add(t.definition.name);
+            mcpServerCounts.set(server, currentCount + 1);
+          }
         }
       }
     }

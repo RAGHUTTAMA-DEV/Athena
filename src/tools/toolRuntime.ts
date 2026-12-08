@@ -132,6 +132,13 @@ export class CircuitBreakerRegistry {
 }
 
 export const DEFAULT_TOOL_MANIFESTS: Record<string, Partial<ToolManifest>> = {
+  searchTools: {
+    riskLevel: 'safe',
+    parallelSafe: true,
+    timeoutMs: 10000,
+    permissions: ['system'],
+    tags: ['utility', 'discovery', 'search', 'mcp']
+  },
   calculate: {
     riskLevel: 'safe',
     parallelSafe: true,
@@ -845,14 +852,14 @@ export class ToolExecutor {
 }
 
 export class ToolSelector {
-  // Always include safe, non-destructive foundation utility tools; terminal/write tools are selected on intent
+  // Always include safe foundation utility tools, command execution, and dynamic tool search
   private static CORE_TOOLS = new Set([
+    'executeCommand',
+    'readFile',
+    'writeFile',
+    'searchTools',
     'calculate',
     'systemTime',
-    'readFile',
-    'semantic_memory_manage',
-    'cronjob',
-    'routineManage',
     'agentDelegate'
   ]);
 

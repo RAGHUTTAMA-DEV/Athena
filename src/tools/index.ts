@@ -60,8 +60,10 @@ import {
   artifactManageTool,
   verificationInspectTool
 } from './reliabilityTools.js';
+import { searchToolsTool } from './searchTools.js';
 
 export const tools: Tool[] = [
+  searchToolsTool,
   calculateTool,
   systemTimeTool,
   readFileTool,
@@ -125,6 +127,7 @@ export * from './proactiveTools.js';
 export * from './communicationTools.js';
 export * from './multimodalTools.js';
 export * from './reliabilityTools.js';
+export * from './searchTools.js';
 import { DEFAULT_TOOL_MANIFESTS, ToolManifest } from './toolRuntime.js';
 export * from './toolRuntime.js';
 
