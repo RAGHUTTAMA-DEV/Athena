@@ -5,6 +5,8 @@ import { AgentConfig, Message, Part, RunOptions } from './types.js';
 import { policyForRole, isToolAllowedByPolicy } from '../security/principal.js';
 import { TaintTracker } from '../security/taintTracker.js';
 import { compactConversationHistory } from '../memory/contextCompaction.js';
+import { SelfImprovingLoop } from '../learning/selfImprovingLoop.js';
+import { WorkflowLearner } from '../learning/workflowLearner.js';
 import { LLMProvider, createLLMProvider, LLMResponse } from '../providers/llmProvider.js';
 import { toolsRegistry } from '../tools/index.js';
 import { Tool } from '../tools/toolTypes.js';
@@ -1613,6 +1615,29 @@ export class Agent {
 
           // Push the user prompt and final model response to the persistent history
           const cleanUserPrompt = options.persistedUserPrompt || userPrompt;
+
+          // F2: Auto-propose a learned workflow/skill after verified multi-step runs (>=3 tool calls)
+          if (this.memory && runState.usage.toolCallsCount >= 3) {
+            const wfStore = this.memory.getLearnedWorkflowStore();
+            if (wfStore) {
+              const recordedSteps = currentRunHistory
+                .flatMap((m) => m.parts || [])
+                .filter((p: any) => p?.functionCall?.name)
+                .map((p: any) => ({
+                  toolName: p.functionCall.name,
+                  parameters: p.functionCall.args || {}
+                }));
+              if (recordedSteps.length >= 3) {
+                SelfImprovingLoop.maybeAutoProposeSkill(new WorkflowLearner(wfStore), {
+                  intent: cleanUserPrompt,
+                  sourceRunId: runId,
+                  steps: recordedSteps,
+                  succeeded: true,
+                  verified: true
+                }).catch(() => {});
+              }
+            }
+          }
           history.push({
             role: 'user',
             parts: [{ text: cleanUserPrompt }]

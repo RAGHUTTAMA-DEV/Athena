@@ -138,6 +138,8 @@ export const searchToolsTool: Tool = {
       }
     }
 
+    const includeFullParams = matchedTools.length <= 3;
+
     return {
       success: true,
       count: matchedTools.length,
@@ -145,7 +147,13 @@ export const searchToolsTool: Tool = {
         name: t.definition.name,
         description: t.definition.description || '',
         capabilities: (t.definition.capabilities || t.manifest?.capabilities || []) as string[],
-        parameters: t.definition.parameters,
+        parameters: includeFullParams
+          ? t.definition.parameters
+          : {
+              type: t.definition.parameters?.type || 'OBJECT',
+              required: t.definition.parameters?.required || [],
+              properties: Object.keys(t.definition.parameters?.properties || {})
+            },
         mcpServer: t.manifest?.mcpServer || t.definition.mcpServer
       })),
       hint: matchedTools.length > 0

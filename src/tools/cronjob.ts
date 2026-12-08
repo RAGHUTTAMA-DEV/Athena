@@ -26,7 +26,8 @@ function normalizeSchedule(schedule?: string, intervalSeconds?: number): string 
 export const cronjobTool: Tool = {
   definition: {
     name: 'cronjob',
-    description: 'Schedule, modify, cancel, or list recurring agent jobs and delayed timers. Supports standard cron syntax (e.g. "*/5 * * * *"), repeating intervals (e.g. intervalSeconds: 30 or "every:30s"), and one-shot delayed timers (e.g. delaySeconds: 300). Actions: "create", "update", "delete", "list".',
+    description: 'Schedule, modify, cancel, or list recurring agent jobs and delayed timers. Supports standard cron syntax (e.g. "*/5 * * * *"), repeating intervals (e.g. intervalSeconds: 30 or "every:30s"), finite repeat counts (e.g. repeat: 3 to run 3 times and stop permanently), and one-shot delayed timers (e.g. delaySeconds: 300). Actions: "create", "update", "delete", "list".',
+    capabilities: ['system'],
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -65,6 +66,14 @@ export const cronjobTool: Tool = {
         priority: {
           type: 'STRING',
           description: 'Background worker execution priority: "critical", "high", "normal", or "low". Defaults to "normal".'
+        },
+        repeat: {
+          type: 'INTEGER',
+          description: 'Optional number of times to run before automatically stopping and deleting the schedule permanently (e.g. 3).'
+        },
+        maxRuns: {
+          type: 'INTEGER',
+          description: 'Alias for repeat: maximum number of executions before stopping permanently.'
         }
       },
       required: ['action']
@@ -80,9 +89,11 @@ export const cronjobTool: Tool = {
     runAt?: string;
     timezone?: string;
     priority?: 'critical' | 'high' | 'normal' | 'low';
+    repeat?: number;
+    maxRuns?: number;
   }, context?: any) => {
     const scheduler = Scheduler.getInstance();
-    const sessionId = context?.parentRunId || 'cli';
+    const sessionId = context?.sessionId || context?.parentRunId || 'cli';
 
     switch (args.action) {
       case 'create': {
@@ -91,9 +102,11 @@ export const cronjobTool: Tool = {
         }
 
         const jobId = args.id || Math.random().toString(36).substring(2, 8);
+        const maxRuns = args.maxRuns ?? args.repeat;
         const options = {
           timezone: args.timezone,
-          priority: args.priority as JobPriority
+          priority: args.priority as JobPriority,
+          maxRuns
         };
 
         // One-shot timer

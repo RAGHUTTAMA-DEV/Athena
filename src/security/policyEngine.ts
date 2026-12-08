@@ -19,6 +19,7 @@ export interface PolicyCheckResult {
 export interface SecurityPolicyConfig {
   workspaceRoot?: string;
   allowDestructiveCommands?: boolean;
+  allowGlobalFs?: boolean;
   blockedFilePatterns?: RegExp[];
   blockedCommandPatterns?: RegExp[];
   sensitiveEnvPatterns?: RegExp[];
@@ -28,6 +29,7 @@ export class PolicyEngine {
   private static instance: PolicyEngine;
   private workspaceRoot: string;
   private allowDestructiveCommands: boolean;
+  private allowGlobalFs: boolean;
   /**
    * Data-driven permission model (agent + user). Primary layer.
    * null means V1 behavior: default-allow, hardcoded rules only.
@@ -65,8 +67,9 @@ export class PolicyEngine {
   ];
 
   constructor(config?: SecurityPolicyConfig) {
-    this.workspaceRoot = path.resolve(config?.workspaceRoot || process.cwd());
+    this.workspaceRoot = path.resolve(config?.workspaceRoot || process.env.ATHENA_WORKSPACE_ROOT || process.cwd());
     this.allowDestructiveCommands = config?.allowDestructiveCommands || false;
+    this.allowGlobalFs = config?.allowGlobalFs ?? (process.env.ATHENA_ALLOW_GLOBAL_FS === '1' || process.env.ATHENA_WORKSPACE_BOUNDARY === 'off');
     if (config?.blockedFilePatterns) {
       this.blockedFilePatterns.push(...config.blockedFilePatterns);
     }
@@ -88,6 +91,14 @@ export class PolicyEngine {
 
   public getWorkspaceRoot(): string {
     return this.workspaceRoot;
+  }
+
+  public setAllowGlobalFs(enabled: boolean): void {
+    this.allowGlobalFs = enabled;
+  }
+
+  public isGlobalFsAllowed(): boolean {
+    return this.allowGlobalFs;
   }
 
   /** Install or clear the data-driven permission model. An empty model clears it. */
@@ -147,9 +158,9 @@ export class PolicyEngine {
     const resolvedPath = path.resolve(this.workspaceRoot, normalizedPath);
     const relative = path.relative(this.workspaceRoot, resolvedPath);
 
-    // If file is outside workspace and attempts modification/deletion, restrict or require confirmation
+    // If file is outside workspace and attempts modification/deletion, restrict unless global FS is enabled
     const isOutsideWorkspace = relative.startsWith('..') || path.isAbsolute(relative);
-    if (isOutsideWorkspace && (operation === 'write' || operation === 'delete')) {
+    if (!this.allowGlobalFs && isOutsideWorkspace && (operation === 'write' || operation === 'delete')) {
       const extraRoots = this.permissionModel?.fileWriteRoots || [];
       for (const root of extraRoots) {
         const resolvedRoot = path.resolve(root);
@@ -174,7 +185,7 @@ export class PolicyEngine {
     }
 
     // Symlink escape defense: if declared path is inside workspace, ensure canonical target is also inside
-    if (!isOutsideWorkspace) {
+    if (!this.allowGlobalFs && !isOutsideWorkspace) {
       try {
         if (fs.existsSync(resolvedPath)) {
           const canonical = fs.realpathSync(resolvedPath);

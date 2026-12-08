@@ -4,6 +4,7 @@ import { apiClient } from '../../lib/api/client';
 
 export const KnowledgePage: React.FC = () => {
   const [documents, setDocuments] = useState<any[]>([]);
+  const [memories, setMemories] = useState<any[]>([]);
   const [vectorStats, setVectorStats] = useState<any>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -21,12 +22,14 @@ export const KnowledgePage: React.FC = () => {
   const loadData = async () => {
     setIsLoading(true);
     try {
-      const [docsRes, statsRes] = await Promise.allSettled([
+      const [docsRes, statsRes, memRes] = await Promise.allSettled([
         apiClient.listResearchDocuments(),
         apiClient.getVectorStats(),
+        apiClient.listMemories(100),
       ]);
       if (docsRes.status === 'fulfilled') setDocuments(docsRes.value);
       if (statsRes.status === 'fulfilled') setVectorStats(statsRes.value);
+      if (memRes.status === 'fulfilled') setMemories(memRes.value);
     } finally {
       setIsLoading(false);
     }
@@ -269,6 +272,38 @@ export const KnowledgePage: React.FC = () => {
               <span style={{ fontSize: '11px', color: 'var(--athena-text-muted)' }}>
                 {doc.createdAt ? new Date(doc.createdAt).toLocaleDateString() : ''}
               </span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Saved Scoped Memories */}
+      <h2 style={{ fontSize: '14px', fontWeight: 600, color: 'var(--athena-text)', marginTop: '24px', marginBottom: '10px' }}>
+        Saved Memories ({memories.length})
+      </h2>
+      {memories.length === 0 ? (
+        <div style={{ padding: '24px', textAlign: 'center', backgroundColor: 'var(--athena-surface)', border: '1px dashed var(--athena-border)', borderRadius: 'var(--radius-sm)', color: 'var(--athena-text-muted)', fontSize: '12px' }}>
+          {isLoading ? 'Loading memories...' : 'No scoped memories saved yet.'}
+        </div>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          {memories.map((m) => (
+            <div key={m.id} style={{ padding: '10px 14px', backgroundColor: 'var(--athena-surface)', border: '1px solid var(--athena-border)', borderRadius: 'var(--radius-sm)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+              <div>
+                <div style={{ fontSize: '12px', color: 'var(--athena-text)' }}>{m.fact}</div>
+                <div style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--athena-text-muted)', marginTop: '2px' }}>
+                  scope: {m.scope} · status: {m.status} · confidence: {Math.round(Number(m.confidence || 0) * 100)}%
+                </div>
+              </div>
+              <button
+                onClick={async () => {
+                  await apiClient.deleteMemory(m.id);
+                  setMemories((prev) => prev.filter((x) => x.id !== m.id));
+                }}
+                style={{ padding: '4px 8px', fontSize: '11px', color: '#ef4444', border: '1px solid var(--athena-border)', borderRadius: 'var(--radius-xs)', cursor: 'pointer', flexShrink: 0 }}
+              >
+                Delete
+              </button>
             </div>
           ))}
         </div>

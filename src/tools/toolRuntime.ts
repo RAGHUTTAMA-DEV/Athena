@@ -137,6 +137,7 @@ export const DEFAULT_TOOL_MANIFESTS: Record<string, Partial<ToolManifest>> = {
     riskLevel: 'safe',
     parallelSafe: true,
     timeoutMs: 10000,
+    maxOutputBytes: 65536,
     permissions: ['system'],
     tags: ['utility', 'discovery', 'search', 'mcp']
   },
@@ -210,7 +211,7 @@ export const DEFAULT_TOOL_MANIFESTS: Record<string, Partial<ToolManifest>> = {
   processManage: {
     riskLevel: 'safe',
     parallelSafe: false,
-    timeoutMs: 15000,
+    timeoutMs: 120000,
     permissions: ['cmd:exec'],
     maxOutputBytes: 16384,
     tags: ['terminal', 'process', 'exec']
@@ -975,6 +976,16 @@ export class ToolSelector {
       });
     }
 
+    // Match high-signal tool groups from intent + context so core domain tools are immediately available
+    const combinedIntent = `${userPrompt} ${context || ''}`.toLowerCase();
+    const matchedGroupTools: string[] = [];
+    for (const [group, keywords] of Object.entries(ToolSelector.INTENT_KEYWORDS)) {
+      if (keywords.some(kw => new RegExp(`\\b${kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(combinedIntent))) {
+        const groupTools = ToolSelector.TOOL_GROUPS[group];
+        if (groupTools) matchedGroupTools.push(...groupTools);
+      }
+    }
+
     // For large tool registries, filter dynamically using the 5-stage discovery pipeline
     const registry = new SearchableToolRegistry(availableTools);
     return ToolDiscoveryPipeline.discover(registry, userPrompt, {
@@ -985,6 +996,7 @@ export class ToolSelector {
       maxTools: maxBudgetTools,
       forcedTools: [
         ...Array.from(ToolSelector.CORE_TOOLS),
+        ...matchedGroupTools,
         ...(options?.forcedTools || [])
       ]
     });

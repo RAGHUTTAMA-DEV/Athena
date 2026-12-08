@@ -13,10 +13,10 @@ export interface ToolDiscoveryOptions {
 
 export class ToolDiscoveryPipeline {
   private static capabilityKeywords: Record<string, string[]> = {
-    'fs:read': ['read', 'view', 'cat', 'open', 'inspect', 'file', 'content', 'grep', 'search', 'find'],
-    'fs:write': ['write', 'edit', 'replace', 'modify', 'save', 'update', 'delete', 'remove', 'move', 'copy', 'create'],
-    'cmd:exec': ['run', 'exec', 'execute', 'terminal', 'shell', 'command', 'bash', 'powershell', 'npm', 'git', 'node', 'python', 'script', 'compile', 'build', 'convert', 'generate'],
-    'net:http': ['search', 'google', 'web', 'fetch', 'url', 'http', 'api', 'curl', 'query'],
+    'fs:read': ['read', 'view', 'cat', 'open', 'inspect', 'file', 'content', 'grep', 'search', 'find', 'log', 'logs', 'csv', 'json', 'data', 'bug', 'bugs', 'test', 'tests', 'workspace', 'directory'],
+    'fs:write': ['write', 'edit', 'replace', 'modify', 'save', 'update', 'delete', 'remove', 'move', 'copy', 'create', 'fix', 'add', 'export'],
+    'cmd:exec': ['run', 'exec', 'execute', 'terminal', 'shell', 'command', 'bash', 'powershell', 'npm', 'git', 'node', 'python', 'script', 'compile', 'build', 'convert', 'generate', 'test', 'tests', 'bug', 'bugs', 'fix', 'csv', 'log', 'logs', 'analyze', 'analysis'],
+    'net:http': ['search', 'google', 'web', 'fetch', 'url', 'http', 'api', 'curl', 'query', 'nodejs', 'lts', 'release', 'version', 'website', 'source', 'live'],
     'browser': ['browser', 'navigate', 'click', 'page', 'screenshot', 'dom', 'form', 'webpage'],
     'system': ['cron', 'schedule', 'timer', 'reminder', 'background', 'skill', 'delegate', 'routine', 'routines', 'automate', 'automated', 'standing', 'multiagent', 'multi-agent', 'specialist', 'researcher', 'coder', 'reviewer', 'planner', 'agent', 'agents', 'handoff', 'mailbox'],
     'workflow': ['workflow', 'workflows', 'dag', 'pipeline', '@workflow', 'createworkflow', 'runworkflow', 'getworkflow', 'addworkflownode', 'orchestrator'],

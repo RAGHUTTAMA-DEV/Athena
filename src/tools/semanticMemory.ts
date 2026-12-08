@@ -136,7 +136,7 @@ export const semanticMemoryTool: Tool = {
         return {
           success: true,
           count: facts.length,
-          facts
+          facts: facts.map(({ embedding: _emb, ...rest }: any) => rest)
         };
       }
 
@@ -145,7 +145,7 @@ export const semanticMemoryTool: Tool = {
         return {
           success: true,
           count: facts.length,
-          facts
+          facts: facts.map(({ embedding: _emb, ...rest }: any) => rest)
         };
       }
 

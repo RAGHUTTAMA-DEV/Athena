@@ -588,6 +588,11 @@ export class AthenaApiClient {
     return this.request('/api/v1/system/purge', { method: 'POST' });
   }
 
+  async listMemories(limit = 100): Promise<any[]> {
+    const res = await this.request<{ memories: any[] }>(`/api/v1/memory?limit=${limit}`);
+    return res.memories || [];
+  }
+
   async deleteMemory(id: string): Promise<any> {
     return this.request(`/api/v1/memory/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }

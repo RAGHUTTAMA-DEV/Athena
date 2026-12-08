@@ -200,19 +200,23 @@ export class SqliteMemoryStore implements MemoryStore {
     const queryTokens = params.query.toLowerCase().split(/[^a-z0-9]+/).filter(t => t.length > 2);
 
     for (const row of rows) {
-      let score = 0;
+      const factLower = row.fact.toLowerCase();
+      const matches = queryTokens.filter(t => factLower.includes(t));
+      const keywordScore = queryTokens.length > 0 ? (matches.length / queryTokens.length) * 0.95 : 0;
+
+      let vectorScore = 0;
       if (params.queryEmbedding && row.embedding) {
         try {
           const dbEmb = JSON.parse(row.embedding) as number[];
-          score = cosineSimilarity(params.queryEmbedding, dbEmb);
+          vectorScore = cosineSimilarity(params.queryEmbedding, dbEmb);
         } catch {
-          score = 0;
+          vectorScore = 0;
         }
-      } else {
-        const factLower = row.fact.toLowerCase();
-        const matches = queryTokens.filter(t => factLower.includes(t));
-        score = queryTokens.length > 0 ? (matches.length / queryTokens.length) * 0.8 : 0.5;
+      } else if (queryTokens.length === 0) {
+        vectorScore = 0.5;
       }
+
+      const score = Math.max(vectorScore, keywordScore);
 
       if (score >= threshold) {
         const item = this.mapRow(row);

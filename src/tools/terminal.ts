@@ -74,11 +74,19 @@ export const terminalTool: Tool = {
       };
     } catch (err: any) {
       const isTimeout = err.killed || err.signal === 'SIGTERM' || err.message?.toLowerCase().includes('timed out');
+      const out = err.stdout?.trim() || '';
+      const errOut = err.stderr?.trim() || '';
+      const combinedErr = [
+        isTimeout ? `Command timed out after ${timeout}ms: ${err.message}` : `Command exited with code ${err.code ?? 1}: ${err.message}`,
+        out ? `STDOUT:\n${out}` : '',
+        errOut ? `STDERR:\n${errOut}` : ''
+      ].filter(Boolean).join('\n');
       return {
         success: false,
-        error: isTimeout ? `Command timed out after ${timeout}ms: ${err.message}` : err.message,
-        stdout: err.stdout?.trim(),
-        stderr: err.stderr?.trim()
+        exitCode: err.code ?? 1,
+        error: combinedErr,
+        stdout: out,
+        stderr: errOut
       };
     }
   }

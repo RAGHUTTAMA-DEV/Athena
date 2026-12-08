@@ -223,15 +223,20 @@ export class Scheduler {
         console.log(`[Scheduler] Acquired lease for job "${job.id}" (Prompt: "${job.prompt}")`);
         
         const lastRun = currentTime;
-        const isOneShot = job.schedule.startsWith('once:');
+        const runsMatch = job.schedule.match(/^(.*)\|runs:(\d+)\/(\d+)$/);
+        const baseSchedule = runsMatch ? runsMatch[1] : job.schedule;
+        const nextDone = runsMatch ? parseInt(runsMatch[2], 10) + 1 : undefined;
+        const maxRuns = runsMatch ? parseInt(runsMatch[3], 10) : undefined;
+        const isFinalRepeat = maxRuns !== undefined && nextDone !== undefined && nextDone >= maxRuns;
+        const isOneShot = baseSchedule.startsWith('once:');
 
-        if (isOneShot) {
-          // Deactivate and remove one-shot job so it does not repeat
+        if (isOneShot || isFinalRepeat) {
+          // Deactivate and remove one-shot or final-repeat job so it does not repeat
           job.active = 0;
           await this.memory.updateScheduledJobRun(job.id, lastRun, 0);
           await this.memory.deleteScheduledJob(job.id);
-        } else if (job.schedule.startsWith('every:') || job.schedule.startsWith('interval:')) {
-          const match = job.schedule.match(/(?:every|interval):(\d+)(s|m|h|d)?/);
+        } else if (baseSchedule.startsWith('every:') || baseSchedule.startsWith('interval:')) {
+          const match = baseSchedule.match(/(?:every|interval):(\d+)(s|m|h|d)?/);
           let nextRun = currentTime + 60000;
           if (match) {
             const amount = parseInt(match[1], 10);
@@ -239,16 +244,30 @@ export class Scheduler {
             const mult = unit === 'm' ? 60000 : unit === 'h' ? 3600000 : unit === 'd' ? 86400000 : 1000;
             nextRun = currentTime + amount * mult;
           }
-          await this.memory.updateScheduledJobRun(job.id, lastRun, nextRun);
+          if (runsMatch && nextDone !== undefined && maxRuns !== undefined) {
+            job.schedule = `${baseSchedule}|runs:${nextDone}/${maxRuns}`;
+            job.lastRun = lastRun;
+            job.nextRun = nextRun;
+            await this.memory.saveScheduledJob(job);
+          } else {
+            await this.memory.updateScheduledJobRun(job.id, lastRun, nextRun);
+          }
         } else {
           let nextRun = currentTime;
           try {
-            nextRun = getNextCronTime(job.schedule, currentTime, job.timezone);
+            nextRun = getNextCronTime(baseSchedule, currentTime, job.timezone);
           } catch (e: any) {
             console.error(`[Scheduler] Failed to calculate next cron time for job ${job.id}:`, e.message);
             job.active = 0;
           }
-          await this.memory.updateScheduledJobRun(job.id, lastRun, nextRun);
+          if (runsMatch && nextDone !== undefined && maxRuns !== undefined) {
+            job.schedule = `${baseSchedule}|runs:${nextDone}/${maxRuns}`;
+            job.lastRun = lastRun;
+            job.nextRun = nextRun;
+            await this.memory.saveScheduledJob(job);
+          } else {
+            await this.memory.updateScheduledJobRun(job.id, lastRun, nextRun);
+          }
         }
 
         // 2. Dispatch job into BackgroundWorkerPool with designated priority
@@ -277,6 +296,12 @@ export class Scheduler {
               console.log(`[Scheduler] Job "${job.id}" completed. Notifying...`);
               if (this.notifier) {
                 await this.notifier(job.sessionId, result);
+                if (isFinalRepeat) {
+                  await this.notifier(
+                    job.sessionId,
+                    `Scheduled job "${job.id}" has completed all ${maxRuns} runs and has been stopped permanently.`
+                  );
+                }
               }
               await this.eventBus.publish('scheduler:job_completed', {
                 jobId: job.id,
@@ -329,21 +354,26 @@ export class Scheduler {
     prompt: string,
     schedule: string,
     sessionId: string,
-    options?: { timezone?: string; priority?: JobPriority }
+    options?: { timezone?: string; priority?: JobPriority; maxRuns?: number }
   ): Promise<ScheduledJob> {
     const memory = this.ensureMemory();
 
     const timezone = options?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
     const priority = options?.priority || 'normal';
+    const baseSchedule = schedule.replace(/\|runs:\d+\/\d+$/, '');
+    const storedSchedule =
+      options?.maxRuns && options.maxRuns > 0
+        ? `${baseSchedule}|runs:0/${Math.floor(options.maxRuns)}`
+        : baseSchedule;
     
     let nextRun: number;
-    if (schedule.startsWith('once:')) {
-      nextRun = parseInt(schedule.substring(5), 10);
+    if (baseSchedule.startsWith('once:')) {
+      nextRun = parseInt(baseSchedule.substring(5), 10);
       if (isNaN(nextRun)) {
         throw new Error(`Invalid one-shot schedule format: ${schedule}`);
       }
-    } else if (schedule.startsWith('every:') || schedule.startsWith('interval:')) {
-      const match = schedule.match(/(?:every|interval):(\d+)(s|m|h|d)?/);
+    } else if (baseSchedule.startsWith('every:') || baseSchedule.startsWith('interval:')) {
+      const match = baseSchedule.match(/(?:every|interval):(\d+)(s|m|h|d)?/);
       if (match) {
         const amount = parseInt(match[1], 10);
         const unit = match[2] || 's';
@@ -353,13 +383,13 @@ export class Scheduler {
         nextRun = Date.now() + 60000;
       }
     } else {
-      nextRun = getNextCronTime(schedule, Date.now(), timezone);
+      nextRun = getNextCronTime(baseSchedule, Date.now(), timezone);
     }
 
     const job: ScheduledJob = {
       id,
       prompt,
-      schedule,
+      schedule: storedSchedule,
       sessionId,
       lastRun: null,
       nextRun,

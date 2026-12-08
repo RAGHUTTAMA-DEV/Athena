@@ -134,6 +134,33 @@ export class SystemController {
     }
   };
 
+  listMemories = async (req: Request, res: Response): Promise<void> => {
+    try {
+      const limit = req.query.limit ? parseInt(String(req.query.limit), 10) : 100;
+      let memories: any[] = [];
+      if (this.storage.sqliteDb) {
+        memories = await this.storage.sqliteDb.all(
+          `SELECT id, scope, scope_id, fact, confidence, status, source_type, created_at, updated_at
+           FROM scoped_memory ORDER BY updated_at DESC LIMIT ?`,
+          limit
+        );
+      } else if (this.storage.postgresDb) {
+        const r = await this.storage.postgresDb.getPool().query(
+          `SELECT id, scope, scope_id, fact, confidence, status, source_type, created_at, updated_at
+           FROM scoped_memory ORDER BY updated_at DESC LIMIT $1`,
+          [limit]
+        );
+        memories = r.rows;
+      }
+      res.json({ memories, count: memories.length });
+    } catch (err: any) {
+      console.error('[SystemController] listMemories failed', { requestId: req.id, err });
+      res.status(500).json({
+        error: { code: 'MEMORY_LIST_FAILED', message: 'An unexpected internal error occurred', requestId: req.id }
+      });
+    }
+  };
+
   deleteMemory = async (req: Request, res: Response): Promise<void> => {
     try {
       const id = String(req.params.id);

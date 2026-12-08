@@ -15,6 +15,7 @@ export function registerSystemRoutes(
   app.get('/api/v1/system/capabilities', controller.listCapabilities);
   app.get('/api/v1/system/policy', controller.getPolicy);
   app.get('/api/v1/system/files', controller.listFiles);
+  app.get('/api/v1/memory', controller.listMemories);
   app.delete('/api/v1/memory/:id', controller.deleteMemory);
   app.get('/api/v1/system/export', controller.exportUserData);
   app.post('/api/v1/system/purge', controller.purgeWorkspaceData);
